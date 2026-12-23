@@ -1,0 +1,9 @@
+.blood/
+build/
+target/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+ui/node_modules/
+*.log

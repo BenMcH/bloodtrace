@@ -1,0 +1,34 @@
+# BloodTrace
+
+A lightweight, single-binary observability server for OpenTelemetry / OpenInference LLM traces, built for local and homelab use.
+
+**Status:** early MVP — not production ready.
+
+MVP focus:
+- **Spans and traces first**
+- **Cost tracking is mandatory**
+- Sessions and annotations come later
+
+## Layout
+
+- `server/` — Blood HTTP/OTLP ingest + storage + query API server
+- `ui/` — static web UI served by the server
+- `CONTRACT.md` — API/data contract shared by server and UI
+
+## Quickstart
+
+```sh
+cd server
+BLOOD_CPU=generic blood test
+BLOOD_CPU=generic blood build --release -o bloodtrace
+cd ..
+./server/bloodtrace --port 6006 --db bloodtrace.db --ui-dir ui
+```
+
+Then open http://127.0.0.1:6006/ and point an OTLP/HTTP JSON exporter at:
+
+```text
+http://127.0.0.1:6006/v1/traces
+```
+
+See `CONTRACT.md` for the API and cost-tracking rules.
