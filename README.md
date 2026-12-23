@@ -31,6 +31,14 @@ Then open http://127.0.0.1:6006/ and point an OTLP/HTTP exporter (protobuf or JS
 http://127.0.0.1:6006/v1/traces
 ```
 
+## Screenshots
+
+![BloodTrace dashboard](docs/screenshots/dashboard.png)
+
+![BloodTrace trace detail](docs/screenshots/trace-detail.png)
+
+![BloodTrace mobile dashboard](docs/screenshots/mobile-dashboard.png)
+
 ## OpenInference / OpenTelemetry
 
 ```sh
