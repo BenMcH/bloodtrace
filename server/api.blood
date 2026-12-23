@@ -122,6 +122,7 @@ priv fn write_trace_fields(mut w: std.json.Writer, r: view TraceRow) {
     w.field_u64("completion_tokens", r.completion_tokens.to_u64())
     w.field_u64("total_tokens", r.total_tokens.to_u64())
     w.field_u64("cached_input_tokens", r.cached_input_tokens.to_u64())
+    w.field_u64("cache_write_tokens", r.cache_write_tokens.to_u64())
     w.field_f64("cost_usd", r.cost_usd)
     let models_val: std.json.Value = std.json.Value.parse(r.models) ?? (std.json.Value.parse("[]") ?? .Null)
     w.field("models", models_val)
@@ -160,6 +161,7 @@ priv fn write_span_fields(mut w: std.json.Writer, s: view SpanRow) {
     w.field_u64("completion_tokens", s.completion_tokens.to_u64())
     w.field_u64("total_tokens", s.total_tokens.to_u64())
     w.field_u64("cached_input_tokens", s.cached_input_tokens.to_u64())
+    w.field_u64("cache_write_tokens", s.cache_write_tokens.to_u64())
     w.field_f64("cost_usd", s.cost_usd)
     if s.session_id.len() > 0 { w.field_str("session_id", s.session_id) } else { w.field_null("session_id") }
 }

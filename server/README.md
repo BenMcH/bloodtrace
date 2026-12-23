@@ -43,43 +43,28 @@ Extracted OpenInference attributes:
 Every LLM span gets a `cost_usd`. If `llm.cost.total` or `gen_ai.cost.total` is present it is used directly. Otherwise BloodTrace prices the span from the model table:
 
 ```text
-uncached_input = prompt_tokens - min(cached_input_tokens, prompt_tokens)
+read = min(cached_input_tokens, prompt_tokens)
+write = min(cache_write_tokens, prompt_tokens - read)
+uncached_input = prompt_tokens - read - write
 cost_usd = (uncached_input * input_per_million
-          + cached_input_tokens * cached_input_per_million
+          + read * cached_input_per_million
+          + write * cache_write_per_million
           + completion_tokens * output_per_million) / 1_000_000
 ```
 
 Unknown models or missing token counts cost `0`. Trace cost and stats cost are sums of span costs.
 
-### Built-in pricing table (USD per 1,000,000 tokens)
+### Model pricing table
 
-The same table lives in `pricing.json` (usable with `--pricing pricing.json`) and is built into `pricing.blood`.
+BloodTrace ships the full Arize Phoenix model cost manifest in `pricing.json` (693 models, generated `2026-12-22T13:03:48Z` from Phoenix's `cost_tracking/manifests/v1.json`) and auto-loads it on startup when `--pricing` is not given (`server/pricing.json` or `pricing.json`). The complete human-readable table with input, cached input, cache write, output, and prompt-threshold columns is in [`PRICING.md`](PRICING.md). Regenerate both files with:
 
-| Model | Input | Cached input | Output |
-|---|---:|---:|---:|
-| gpt-4o | 2.50 | 1.25 | 10.00 |
-| gpt-4o-mini | 0.15 | 0.075 | 0.60 |
-| gpt-4.1 | 2.00 | 0.50 | 8.00 |
-| gpt-4.1-mini | 0.40 | 0.10 | 1.60 |
-| gpt-4.1-nano | 0.10 | 0.025 | 0.40 |
-| o1 | 15.00 | 7.50 | 60.00 |
-| o1-mini | 3.00 | 1.50 | 12.00 |
-| o3 | 10.00 | 2.50 | 40.00 |
-| o3-mini | 1.10 | 0.55 | 4.40 |
-| o4-mini | 1.10 | 0.275 | 4.40 |
-| claude-3-5-sonnet | 3.00 | 0.30 | 15.00 |
-| claude-3-5-haiku | 0.80 | 0.08 | 4.00 |
-| claude-3-7-sonnet | 3.00 | 0.30 | 15.00 |
-| claude-sonnet-4 | 3.00 | 0.30 | 15.00 |
-| claude-opus-4 | 15.00 | 1.50 | 75.00 |
-| claude-haiku-4 | 1.00 | 0.10 | 5.00 |
-| gemini-1.5-pro | 1.25 | 0.3125 | 5.00 |
-| gemini-1.5-flash | 0.075 | 0.01875 | 0.30 |
-| gemini-2.0-flash | 0.10 | 0.025 | 0.40 |
-| gemini-2.5-pro | 1.25 | 0.31 | 10.00 |
-| gemini-2.5-flash | 0.30 | 0.075 | 2.50 |
-| deepseek-chat | 0.27 | 0.07 | 1.10 |
-| deepseek-reasoner | 0.55 | 0.14 | 2.19 |
+```sh
+python3 scripts/sync_phoenix_pricing.py
+```
+
+The small built-in fallback table in `pricing.blood` matches Phoenix's rates for core OpenAI/Anthropic/Gemini models (including `cache_read` and `cache_write` rates and threshold pricing for Claude Sonnet 4 and Gemini 2.5 Pro).
+
+Phoenix's threshold pricing is supported: when `prompt_tokens > threshold_prompt_tokens`, the threshold rates are used for input, cached input, cache write, and output.
 
 Pricing overrides use:
 
@@ -89,13 +74,14 @@ Pricing overrides use:
     "my-model": {
       "input_per_million": 1.0,
       "output_per_million": 2.0,
-      "cached_input_per_million": 0.25
+      "cached_input_per_million": 0.25,
+      "cache_write_per_million": 1.25
     }
   }
 }
 ```
 
-`cached_input_per_million` defaults to `input_per_million` when omitted. Matching is case-insensitive: exact name first, then longest substring match for dated/provider-prefixed names.
+`cached_input_per_million` and `cache_write_per_million` default to `input_per_million` when omitted. Optional `threshold_prompt_tokens` plus `threshold_input_per_million`, `threshold_output_per_million`, `threshold_cached_input_per_million`, and `threshold_cache_write_per_million` enable Phoenix-style threshold pricing. Matching is case-insensitive: exact name first, then longest substring match for dated/provider-prefixed names.
 
 ## Smoke test
 

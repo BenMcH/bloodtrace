@@ -702,7 +702,7 @@
         '<div class="summary-stat">' +
           '<span class="s-label">Tokens</span>' +
           '<span class="s-value">' + esc(formatInt(trace.total_tokens)) + '</span>' +
-          '<span class="s-sub">' + esc(formatInt(trace.prompt_tokens)) + ' prompt &middot; ' + esc(formatInt(trace.completion_tokens)) + ' completion' + (finiteNumber(trace.cached_input_tokens) > 0 ? ' &middot; ' + esc(formatInt(trace.cached_input_tokens)) + ' cached' : '') + '</span>' +
+          '<span class="s-sub">' + esc(formatInt(trace.prompt_tokens)) + ' prompt &middot; ' + esc(formatInt(trace.completion_tokens)) + ' completion' + (finiteNumber(trace.cached_input_tokens) > 0 ? ' &middot; ' + esc(formatInt(trace.cached_input_tokens)) + ' cached' : '') + (finiteNumber(trace.cache_write_tokens) > 0 ? ' &middot; ' + esc(formatInt(trace.cache_write_tokens)) + ' cache write' : '') + '</span>' +
         '</div>' +
         '<div class="summary-stat is-cost">' +
           '<span class="s-label">Cost</span>' +
@@ -832,6 +832,7 @@
       '<div class="usage-grid">' +
         '<div class="usage-card"><span class="u-label">Prompt</span><span class="u-value">' + esc(formatInt(span.prompt_tokens)) + '</span></div>' +
         '<div class="usage-card"><span class="u-label">Cached input</span><span class="u-value">' + esc(formatInt(span.cached_input_tokens)) + '</span></div>' +
+        '<div class="usage-card"><span class="u-label">Cache write</span><span class="u-value">' + esc(formatInt(span.cache_write_tokens)) + '</span></div>' +
         '<div class="usage-card"><span class="u-label">Completion</span><span class="u-value">' + esc(formatInt(span.completion_tokens)) + '</span></div>' +
         '<div class="usage-card"><span class="u-label">Total tokens</span><span class="u-value">' + esc(formatInt(span.total_tokens)) + '</span></div>' +
         '<div class="usage-card is-cost"><span class="u-label">Cost</span><span class="u-value" title="' + esc(costTitle(span.cost_usd)) + '">' + esc(formatCost(span.cost_usd)) + '</span></div>' +

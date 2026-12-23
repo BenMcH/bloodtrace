@@ -7,20 +7,31 @@ priv fn near(a: f64, b: f64) -> bool {
 
 test "pricing computes input, output and cached input cost" {
     let p: Pricing = Pricing.load(.None)?
-    let full: f64 = p.cost_for("gpt-4o-mini", 1000, 500, 0)
+    let full: f64 = p.cost_for("gpt-4o-mini", 1000, 500, 0, 0)
     assert near(full, 0.00045)
-    let cached: f64 = p.cost_for("gpt-4o-mini", 1000, 500, 400)
+    let cached: f64 = p.cost_for("gpt-4o-mini", 1000, 500, 400, 0)
     assert near(cached, 0.00042)
-    let unknown: f64 = p.cost_for("not-a-model", 1000, 500, 400)
+    let unknown: f64 = p.cost_for("not-a-model", 1000, 500, 400, 0)
     assert near(unknown, 0.0)
 }
 
 test "pricing override can add a model with cached input rate" {
     let text = "{\"models\":{\"my-model\":{\"input_per_million\":1.0,\"output_per_million\":2.0,\"cached_input_per_million\":0.25}}}"
     let p: Pricing = Pricing.load(.Some(text))?
-    let c: f64 = p.cost_for("my-model", 1000, 500, 400)
+    let c: f64 = p.cost_for("my-model", 1000, 500, 400, 0)
     // 600 * 1.0 + 400 * 0.25 + 500 * 2.0 = 1700 / 1e6
     assert near(c, 0.0017)
+}
+
+test "pricing handles cache write and prompt thresholds" {
+    let p: Pricing = Pricing.load(.None)?
+    let write_cost: f64 = p.cost_for("claude-3-5-sonnet", 1000, 500, 400, 100)
+    // 500*3 + 400*0.30 + 100*3.75 + 500*15 = 9495 / 1e6
+    assert near(write_cost, 0.009495)
+    let base: f64 = p.cost_for("claude-sonnet-4", 200000, 1000, 0, 0)
+    assert near(base, 0.615)
+    let high: f64 = p.cost_for("claude-sonnet-4", 300000, 1000, 0, 0)
+    assert near(high, 1.8225)
 }
 
 test "make_span extracts OpenInference attributes and cost" {
@@ -39,6 +50,7 @@ test "make_span extracts OpenInference attributes and cost" {
     assert s.span_kind == "LLM"
     assert s.prompt_tokens == 1000 && s.completion_tokens == 500 && s.total_tokens == 1500
     assert s.cached_input_tokens == 400
+    assert s.cache_write_tokens == 0
     assert near(s.cost_usd, 0.00042)
     assert s.session_id == "s1"
     assert near(s.duration_ms, 1230.0)

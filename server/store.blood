@@ -14,6 +14,7 @@ pub struct TraceRow {
     pub completion_tokens: i64
     pub total_tokens: i64
     pub cached_input_tokens: i64
+    pub cache_write_tokens: i64
     pub cost_usd: f64
     pub models: str
     pub session_id: str
@@ -43,6 +44,7 @@ pub struct SpanRow {
     pub completion_tokens: i64
     pub total_tokens: i64
     pub cached_input_tokens: i64
+    pub cache_write_tokens: i64
     pub cost_usd: f64
     pub session_id: str
 }
@@ -83,13 +85,13 @@ start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL, duration_ms REAL NOT NULL,
 status_code INTEGER NOT NULL, status_message TEXT NOT NULL, attributes TEXT NOT NULL,
 model TEXT NOT NULL, provider TEXT NOT NULL, span_kind TEXT NOT NULL,
 prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
-cached_input_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (trace_id, span_id));
+cached_input_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (trace_id, span_id));
 CREATE TABLE IF NOT EXISTS traces (
 trace_id TEXT PRIMARY KEY, root_name TEXT NOT NULL, service_name TEXT NOT NULL,
 start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL, duration_ms REAL NOT NULL,
 span_count INTEGER NOT NULL, error_count INTEGER NOT NULL,
 prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
-cached_input_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, models TEXT NOT NULL, session_id TEXT NOT NULL, status TEXT NOT NULL);
+cached_input_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, models TEXT NOT NULL, session_id TEXT NOT NULL, status TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_traces_start ON traces(start_ns DESC);
 """
 
@@ -103,53 +105,58 @@ priv fn text_to_i64(s: str) -> i64 {
 }
 
 pub fn insert_spans(spans: Vec<Span>) needs { sql.Db } fails { sql.Error } {
-    let trace_ids: Vec<str> = Vec.new()
-    for i in 0..spans.len() {
-        let .Some(s) = spans.get_view(i) else { continue }
-        let start_ns: i64 = text_to_i64(s.start_time_unix_nano)
-        let end_ns: i64 = text_to_i64(s.end_time_unix_nano)
-        let params: [sql.Val] = [
-            sql.text(s.trace_id.clone()),
-            sql.text(s.span_id.clone()),
-            sql.text(s.parent_span_id.clone()),
-            sql.text(s.name.clone()),
-            sql.text(s.kind.clone()),
-            sql.text(s.service_name.clone()),
-            sql.text(s.start_time_unix_nano.clone()),
-            sql.text(s.end_time_unix_nano.clone()),
-            sql.int(start_ns),
-            sql.int(end_ns),
-            sql.real(s.duration_ms),
-            sql.int(s.status_code.to_i64()),
-            sql.text(s.status_message.clone()),
-            sql.text(s.attributes.clone()),
-            sql.text(s.model.clone()),
-            sql.text(s.provider.clone()),
-            sql.text(s.span_kind.clone()),
-            sql.int(s.prompt_tokens.to_i64()),
-            sql.int(s.completion_tokens.to_i64()),
-            sql.int(s.total_tokens.to_i64()),
-            sql.int(s.cached_input_tokens.to_i64()),
-            sql.real(s.cost_usd),
-            sql.text(s.session_id.clone()),
-        ]
-        sql.exec("INSERT OR REPLACE INTO spans (trace_id, span_id, parent_span_id, name, kind, service_name, start_time_unix_nano, end_time_unix_nano, start_ns, end_ns, duration_ms, status_code, status_message, attributes, model, provider, span_kind, prompt_tokens, completion_tokens, total_tokens, cached_input_tokens, cost_usd, session_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", params)?
-        let tid: str = s.trace_id.clone()
-        if !trace_ids.contains(tid) {
-            trace_ids.push(tid)
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } {
+            let trace_ids: Vec<str> = Vec.new()
+            for i in 0..spans.len() {
+                let .Some(s) = spans.get_view(i) else { continue }
+                let start_ns: i64 = text_to_i64(s.start_time_unix_nano)
+                let end_ns: i64 = text_to_i64(s.end_time_unix_nano)
+                let params: [sql.Val] = [
+                    sql.text(s.trace_id.clone()),
+                    sql.text(s.span_id.clone()),
+                    sql.text(s.parent_span_id.clone()),
+                    sql.text(s.name.clone()),
+                    sql.text(s.kind.clone()),
+                    sql.text(s.service_name.clone()),
+                    sql.text(s.start_time_unix_nano.clone()),
+                    sql.text(s.end_time_unix_nano.clone()),
+                    sql.int(start_ns),
+                    sql.int(end_ns),
+                    sql.real(s.duration_ms),
+                    sql.int(s.status_code.to_i64()),
+                    sql.text(s.status_message.clone()),
+                    sql.text(s.attributes.clone()),
+                    sql.text(s.model.clone()),
+                    sql.text(s.provider.clone()),
+                    sql.text(s.span_kind.clone()),
+                    sql.int(s.prompt_tokens.to_i64()),
+                    sql.int(s.completion_tokens.to_i64()),
+                    sql.int(s.total_tokens.to_i64()),
+                    sql.int(s.cached_input_tokens.to_i64()),
+                    sql.int(s.cache_write_tokens.to_i64()),
+                    sql.real(s.cost_usd),
+                    sql.text(s.session_id.clone()),
+                ]
+                sql.exec("INSERT OR REPLACE INTO spans (trace_id, span_id, parent_span_id, name, kind, service_name, start_time_unix_nano, end_time_unix_nano, start_ns, end_ns, duration_ms, status_code, status_message, attributes, model, provider, span_kind, prompt_tokens, completion_tokens, total_tokens, cached_input_tokens, cache_write_tokens, cost_usd, session_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", params)?
+                let tid: str = s.trace_id.clone()
+                if !trace_ids.contains(tid) {
+                    trace_ids.push(tid)
+                }
+            }
+            for i in 0..trace_ids.len() {
+                let tid: str = trace_ids.get_cloned(i) ?? ""
+                if tid.len() > 0 {
+                    recompute_trace(tid)?
+                }
+            }
         }
-    }
-    for i in 0..trace_ids.len() {
-        let tid: str = trace_ids.get_cloned(i) ?? ""
-        if tid.len() > 0 {
-            recompute_trace(tid)?
-        }
-    }
+    })?
 }
 
 priv fn recompute_trace(trace_id: str) needs { sql.Db } fails { sql.Error } {
     let rows: Vec<SpanRow> = sql.query_as<SpanRow>(
-        "SELECT trace_id, span_id, parent_span_id, name, kind, service_name, start_time_unix_nano, end_time_unix_nano, start_ns, end_ns, duration_ms, status_code, status_message, attributes, model, provider, span_kind, prompt_tokens, completion_tokens, total_tokens, cached_input_tokens, cost_usd, session_id FROM spans WHERE trace_id = ?",
+        "SELECT trace_id, span_id, parent_span_id, name, kind, service_name, start_time_unix_nano, end_time_unix_nano, start_ns, end_ns, duration_ms, status_code, status_message, attributes, model, provider, span_kind, prompt_tokens, completion_tokens, total_tokens, cached_input_tokens, cache_write_tokens, cost_usd, session_id FROM spans WHERE trace_id = ?",
         [sql.text(trace_id)],
     )?
     if rows.len() == 0 {
@@ -171,6 +178,7 @@ priv fn recompute_trace(trace_id: str) needs { sql.Db } fails { sql.Error } {
     let completion_sum: i64 = 0
     let total_sum: i64 = 0
     let cached_sum: i64 = 0
+    let cache_write_sum: i64 = 0
     let cost_sum: f64 = 0.0
     let error_count: i64 = 0
     let session_id: str = root.session_id.clone()
@@ -183,6 +191,7 @@ priv fn recompute_trace(trace_id: str) needs { sql.Db } fails { sql.Error } {
         completion_sum += r.completion_tokens
         total_sum += r.total_tokens
         cached_sum += r.cached_input_tokens
+        cache_write_sum += r.cache_write_tokens
         cost_sum += r.cost_usd
         if r.status_code == 2 { error_count += 1 }
         if session_id.len() == 0 && r.session_id.len() > 0 {
@@ -215,31 +224,32 @@ priv fn recompute_trace(trace_id: str) needs { sql.Db } fails { sql.Error } {
         sql.int(completion_sum),
         sql.int(total_sum),
         sql.int(cached_sum),
+        sql.int(cache_write_sum),
         sql.real(cost_sum),
         sql.text(models_json),
         sql.text(session_id),
         sql.text(status),
     ]
-    let _ = sql.exec("INSERT OR REPLACE INTO traces (trace_id, root_name, service_name, start_ns, end_ns, duration_ms, span_count, error_count, prompt_tokens, completion_tokens, total_tokens, cached_input_tokens, cost_usd, models, session_id, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", params)?
+    let _ = sql.exec("INSERT OR REPLACE INTO traces (trace_id, root_name, service_name, start_ns, end_ns, duration_ms, span_count, error_count, prompt_tokens, completion_tokens, total_tokens, cached_input_tokens, cache_write_tokens, cost_usd, models, session_id, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", params)?
 }
 
 pub fn list_traces() -> Vec<TraceRow> needs { sql.Db } fails { sql.Error } {
     sql.query_as<TraceRow>(
-        "SELECT trace_id, root_name, service_name, start_ns, end_ns, duration_ms, span_count, error_count, prompt_tokens, completion_tokens, total_tokens, cached_input_tokens, cost_usd, models, session_id, status FROM traces ORDER BY start_ns DESC",
+        "SELECT trace_id, root_name, service_name, start_ns, end_ns, duration_ms, span_count, error_count, prompt_tokens, completion_tokens, total_tokens, cached_input_tokens, cache_write_tokens, cost_usd, models, session_id, status FROM traces ORDER BY start_ns DESC",
         [],
     )?
 }
 
 pub fn get_trace(trace_id: str) -> Option<TraceRow> needs { sql.Db } fails { sql.Error } {
     sql.query_opt<TraceRow>(
-        "SELECT trace_id, root_name, service_name, start_ns, end_ns, duration_ms, span_count, error_count, prompt_tokens, completion_tokens, total_tokens, cached_input_tokens, cost_usd, models, session_id, status FROM traces WHERE trace_id = ?",
+        "SELECT trace_id, root_name, service_name, start_ns, end_ns, duration_ms, span_count, error_count, prompt_tokens, completion_tokens, total_tokens, cached_input_tokens, cache_write_tokens, cost_usd, models, session_id, status FROM traces WHERE trace_id = ?",
         [sql.text(trace_id)],
     )?
 }
 
 pub fn get_spans(trace_id: str) -> Vec<SpanRow> needs { sql.Db } fails { sql.Error } {
     sql.query_as<SpanRow>(
-        "SELECT trace_id, span_id, parent_span_id, name, kind, service_name, start_time_unix_nano, end_time_unix_nano, start_ns, end_ns, duration_ms, status_code, status_message, attributes, model, provider, span_kind, prompt_tokens, completion_tokens, total_tokens, cached_input_tokens, cost_usd, session_id FROM spans WHERE trace_id = ? ORDER BY start_ns ASC",
+        "SELECT trace_id, span_id, parent_span_id, name, kind, service_name, start_time_unix_nano, end_time_unix_nano, start_ns, end_ns, duration_ms, status_code, status_message, attributes, model, provider, span_kind, prompt_tokens, completion_tokens, total_tokens, cached_input_tokens, cache_write_tokens, cost_usd, session_id FROM spans WHERE trace_id = ? ORDER BY start_ns ASC",
         [sql.text(trace_id)],
     )?
 }

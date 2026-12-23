@@ -10,6 +10,14 @@ priv fn write_stdout(s: str) -> bool needs { std.sys.Stdio } {
     }
 }
 
+priv fn read_text_or_none(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+}
+
+priv fn exists_or_false(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
 priv fn server_failed() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("server failed")
     1
@@ -80,6 +88,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net,
 
     let pricing_text: Option<str> = if pricing_path is .Some(p) {
         try { .Some(std.sys.Fs.read_text(p)?) } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("could not read pricing file"); return 1 }, std.Malformed { .. } => { std.sys.Stdio.eprintln("could not read pricing file"); return 1 } }
+    } else if exists_or_false("server/pricing.json") {
+        read_text_or_none("server/pricing.json")
+    } else if exists_or_false("pricing.json") {
+        read_text_or_none("pricing.json")
     } else {
         .None
     }

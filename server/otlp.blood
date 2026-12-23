@@ -148,6 +148,7 @@ pub fn make_span(
     let completion_opt: Option<u64> = attr_first_u64(attrs, ["llm.token_count.completion", "gen_ai.usage.output_tokens"])
     let total_opt: Option<u64> = attr_first_u64(attrs, ["llm.token_count.total", "gen_ai.usage.total_tokens"])
     let cached_opt: Option<u64> = attr_first_u64(attrs, ["llm.token_count.prompt_details.cache_read", "llm.token_count.prompt_details.cache_input", "gen_ai.usage.cache_read.input_tokens"])
+    let cache_write_opt: Option<u64> = attr_first_u64(attrs, ["llm.token_count.prompt_details.cache_write", "gen_ai.usage.cache_creation.input_tokens"])
     let prompt_tokens: u64 = prompt_opt ?? 0
     let completion_tokens: u64 = completion_opt ?? 0
     let total_tokens: u64 = if total_opt is .Some(t) {
@@ -158,11 +159,12 @@ pub fn make_span(
         0
     }
     let cached_input_tokens: u64 = cached_opt ?? 0
+    let cache_write_tokens: u64 = cache_write_opt ?? 0
     let explicit_cost: Option<f64> = attr_first_f64(attrs, ["llm.cost.total", "gen_ai.cost.total"])
     let cost_usd: f64 = if explicit_cost is .Some(c) && c >= 0.0 {
         c
     } else {
-        pricing.cost_for(model, prompt_tokens, completion_tokens, cached_input_tokens)
+        pricing.cost_for(model, prompt_tokens, completion_tokens, cached_input_tokens, cache_write_tokens)
     }
     let duration_ms: f64 = if end_ns >= start_ns {
         (end_ns - start_ns).to_f64() / 1_000_000.0
@@ -190,6 +192,7 @@ pub fn make_span(
         completion_tokens,
         total_tokens,
         cached_input_tokens,
+        cache_write_tokens,
         cost_usd,
         session_id,
     }

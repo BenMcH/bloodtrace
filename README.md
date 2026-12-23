@@ -25,7 +25,7 @@ cd ..
 ./server/bloodtrace --port 6006 --db bloodtrace.db --ui-dir ui
 ```
 
-Then open http://127.0.0.1:6006/ and point an OTLP/HTTP JSON exporter at:
+Then open http://127.0.0.1:6006/ and point an OTLP/HTTP exporter (protobuf or JSON) at:
 
 ```text
 http://127.0.0.1:6006/v1/traces
@@ -38,6 +38,6 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:6006
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 ```
 
-BloodTrace accepts OTLP/HTTP protobuf and JSON at `/v1/traces`. See `server/README.md` for the OpenInference attribute mapping, the input/cached-input/output pricing table (`server/pricing.json`), `--pricing` overrides, and the end-to-end smoke test (`server/smoke/run_smoke.sh`).
+BloodTrace accepts OTLP/HTTP protobuf and JSON at `/v1/traces`. See `server/README.md` for the OpenInference attribute mapping, the full model pricing table (`server/pricing.json`, 693 models, plus human-readable `server/PRICING.md`), `--pricing` overrides, and the end-to-end smoke test (`server/smoke/run_smoke.sh`).
 
 See `CONTRACT.md` for the API and cost-tracking rules.
