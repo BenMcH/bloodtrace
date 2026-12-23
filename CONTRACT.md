@@ -24,14 +24,26 @@ Flags:
 Behavior:
 - Serve the UI at `GET /` and static assets from `--ui-dir` (`/app.js`, `/styles.css`, etc.).
 - Serve API under `/api/*`.
-- Ingest OTLP/HTTP JSON at `POST /v1/traces` (also accept `/v1/traces/` and alias `/api/otlp/v1/traces`).
+- Ingest OTLP/HTTP at `POST /v1/traces` (also accept `/v1/traces/` and alias `/api/otlp/v1/traces`). Must accept **both** `application/json` and `application/x-protobuf` (OpenInference/OpenTelemetry SDKs default to OTLP/HTTP protobuf).
 - Add permissive CORS headers for `/api/*` and `/v1/traces*` (`Access-Control-Allow-Origin: *`, allow `Content-Type`, handle `OPTIONS`).
 - Persist data durably (SQLite preferred, e.g. `pkg/bsqlite` + `pkg/sql`; an equivalent durable store is acceptable if SQLite is impractical). Data must survive restart.
 - Upsert/deduplicate spans by `(trace_id, span_id)`.
 
 ## OTLP ingest
 
-`POST /v1/traces` with `Content-Type: application/json` accepts standard OTLP/HTTP JSON `ExportTraceServiceRequest`:
+`POST /v1/traces` accepts standard OTLP/HTTP `ExportTraceServiceRequest` in **both**:
+- `Content-Type: application/x-protobuf` (required for real OpenInference / OpenTelemetry SDK exporters; default OTLP/HTTP protocol)
+- `Content-Type: application/json` (handy for curl/tests)
+
+### OpenInference compatibility (required)
+
+An OpenInference-instrumented app must be able to trace to BloodTrace by pointing its OTLP/HTTP exporter at `http://<host>:6006` (traces path `/v1/traces`) with `http/protobuf` (the common default). Support the standard OTLP protobuf wire format for `ExportTraceServiceRequest` (`resource_spans=1`, `ResourceSpans.resource=1`, `scope_spans=2`, `ScopeSpans.spans=2`, `Span.trace_id=1`, `span_id=2`, `parent_span_id=4`, `name=5`, `kind=6`, `start_time_unix_nano=7`, `end_time_unix_nano=8`, `attributes=9`, `status=15`, `KeyValue.key=1`, `KeyValue.value=2`, `AnyValue` oneof string=1/bool=2/int=3/double=4/array=5/kvlist=6/bytes=7, `Status.code=3`, `Status.message=2`). `pkg/proto` may help, or a small hand-rolled decoder is fine. Also accept `Content-Encoding: gzip` if easy.
+
+Required verification: include a repeatable smoke script/test (e.g. Python using `opentelemetry-sdk` + `opentelemetry-exporter-otlp-proto-http` with `openinference.span.kind`/`llm.*` attributes, or an equivalent protobuf fixture) that sends a real OTLP/HTTP protobuf trace to the running server and verifies the trace + computed cost appear in `/api/traces`. Document it in `server/README.md`.
+
+### JSON ingest example
+
+`POST /v1/traces` with `Content-Type: application/json` accepts:
 
 ```json
 {
@@ -72,7 +84,8 @@ Behavior:
 ```
 
 Requirements:
-- Accept attribute values: `stringValue`, `intValue`, `doubleValue`, `boolValue`, `arrayValue`, `kvlistValue`. `intValue` may arrive as a JSON string or number. Store complex values as compact JSON strings in the flat attribute map.
+- Accept attribute values: `stringValue`, `intValue`, `doubleValue`, `boolValue`, `arrayValue`, `kvlistValue`. `intValue` may arrive as a JSON string or number. Store complex values as compact JSON strings in the flat attribute map. Protobuf `bytesValue`/`arrayValue`/`kvlistValue` should be stored as JSON strings too.
+- Protobuf trace/span IDs are raw bytes; encode them as lowercase hex strings (trace: 32 hex chars, span: 16 hex chars).
 - Trace/span IDs: hex strings (case-insensitive); normalize to lowercase.
 - Timestamps: accept string or number Unix nanos. `startTimeUnixNano`/`endTimeUnixNano`; compute duration.
 - Resource `service.name` applies to spans; default `unknown_service`.
@@ -90,7 +103,7 @@ Extract from attributes, preferring OpenInference names then GenAI aliases:
 - total_tokens: `llm.token_count.total`, then `gen_ai.usage.total_tokens`, else prompt+completion if available
 - session_id: `session.id`, `openinference.session.id`, or `gen_ai.conversation.id`
 - span_kind: `openinference.span.kind` (e.g. LLM, CHAIN, TOOL, RETRIEVER, AGENT, EMBEDDING)
-- Keep ALL span attributes in the attribute map so the UI can inspect `input.value`, `output.value`, `input.mime_type`, `output.mime_type`, messages, etc.
+- Keep ALL span attributes in the attribute map so the UI can inspect `input.value`, `output.value`, `input.mime_type`, `output.mime_type`, messages, etc. OpenInference attributes include `openinference.span.kind`, `llm.model_name`, `llm.provider`, `llm.token_count.prompt/completion/total`, `llm.cost.total`, `input.value`, `output.value`, `llm.input_messages.*`, `llm.output_messages.*`, `session.id`.
 
 Numeric coercion: accept JSON numbers or decimal numeric strings; ignore invalid/missing values.
 
