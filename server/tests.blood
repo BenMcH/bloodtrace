@@ -1,0 +1,101 @@
+namespace bloodtrace
+
+priv fn near(a: f64, b: f64) -> bool {
+    let d: f64 = a - b
+    d < 0.000000001 && d > -0.000000001
+}
+
+test "pricing computes input, output and cached input cost" {
+    let p: Pricing = Pricing.load(.None)?
+    let full: f64 = p.cost_for("gpt-4o-mini", 1000, 500, 0)
+    assert near(full, 0.00045)
+    let cached: f64 = p.cost_for("gpt-4o-mini", 1000, 500, 400)
+    assert near(cached, 0.00042)
+    let unknown: f64 = p.cost_for("not-a-model", 1000, 500, 400)
+    assert near(unknown, 0.0)
+}
+
+test "pricing override can add a model with cached input rate" {
+    let text = "{\"models\":{\"my-model\":{\"input_per_million\":1.0,\"output_per_million\":2.0,\"cached_input_per_million\":0.25}}}"
+    let p: Pricing = Pricing.load(.Some(text))?
+    let c: f64 = p.cost_for("my-model", 1000, 500, 400)
+    // 600 * 1.0 + 400 * 0.25 + 500 * 2.0 = 1700 / 1e6
+    assert near(c, 0.0017)
+}
+
+test "make_span extracts OpenInference attributes and cost" {
+    let p: Pricing = Pricing.load(.None)?
+    let attrs: Map<str, str> = Map.new()
+    attrs.insert("openinference.span.kind", "LLM")
+    attrs.insert("llm.model_name", "gpt-4o-mini")
+    attrs.insert("llm.provider", "openai")
+    attrs.insert("llm.token_count.prompt", "1000")
+    attrs.insert("llm.token_count.completion", "500")
+    attrs.insert("llm.token_count.prompt_details.cache_read", "400")
+    attrs.insert("session.id", "s1")
+    let s: Span = make_span("0123456789abcdef0123456789abcdef", "0123456789abcdef", "", "llm.chat", 3, 1766000000000000000, 1766000001230000000, attrs, "svc", 1, "", p)
+    assert s.model == "gpt-4o-mini"
+    assert s.provider == "openai"
+    assert s.span_kind == "LLM"
+    assert s.prompt_tokens == 1000 && s.completion_tokens == 500 && s.total_tokens == 1500
+    assert s.cached_input_tokens == 400
+    assert near(s.cost_usd, 0.00042)
+    assert s.session_id == "s1"
+    assert near(s.duration_ms, 1230.0)
+}
+
+test "parse_otlp_json parses resource spans and aliases" {
+    let p: Pricing = Pricing.load(.None)?
+    let body = "{\"resourceSpans\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"svc\"}}]},\"scopeSpans\":[{\"spans\":[{\"traceId\":\"0123456789ABCDEF0123456789abcdef\",\"spanId\":\"0123456789abcdef\",\"name\":\"root\",\"kind\":2,\"startTimeUnixNano\":\"1000000000\",\"endTimeUnixNano\":\"2000000000\",\"attributes\":[{\"key\":\"gen_ai.request.model\",\"value\":{\"stringValue\":\"gpt-4o\"}},{\"key\":\"gen_ai.usage.input_tokens\",\"value\":{\"intValue\":\"100\"}},{\"key\":\"gen_ai.usage.output_tokens\",\"value\":{\"intValue\":\"50\"}}],\"status\":{\"code\":1}},{\"traceId\":\"0123456789abcdef0123456789abcdef\",\"spanId\":\"fedcba9876543210\",\"parentSpanId\":\"0123456789abcdef\",\"name\":\"child\",\"kind\":3,\"startTimeUnixNano\":\"1100000000\",\"endTimeUnixNano\":\"1500000000\"}]}]}]}"
+    let bytes: [u8] = body
+    let spans: Vec<Span> = parse_otlp_json(bytes, p)?
+    assert spans.len() == 2
+    let .Some(first) = spans.get_view(0) else { assert false; return }
+    assert first.trace_id == "0123456789abcdef0123456789abcdef"
+    assert first.service_name == "svc"
+    assert first.model == "gpt-4o"
+    assert first.total_tokens == 150
+    assert near(first.cost_usd, 0.00075)
+    let .Some(second) = spans.get_view(1) else { assert false; return }
+    assert second.parent_span_id == "0123456789abcdef"
+}
+
+test "sqlite store aggregates traces and stats with cached cost" {
+    provide { sql.sqlite.Memory } {
+        init_schema()?
+        let p: Pricing = Pricing.load(.None)?
+        let body = "{\"resourceSpans\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"agent\"}}]},\"scopeSpans\":[{\"spans\":[{\"traceId\":\"0123456789abcdef0123456789abcdef\",\"spanId\":\"0000000000000001\",\"name\":\"agent.run\",\"kind\":1,\"startTimeUnixNano\":\"1000000000\",\"endTimeUnixNano\":\"3000000000\",\"attributes\":[{\"key\":\"session.id\",\"value\":{\"stringValue\":\"sess\"}}],\"status\":{\"code\":1}},{\"traceId\":\"0123456789abcdef0123456789abcdef\",\"spanId\":\"0000000000000002\",\"parentSpanId\":\"0000000000000001\",\"name\":\"llm.chat\",\"kind\":3,\"startTimeUnixNano\":\"1200000000\",\"endTimeUnixNano\":\"2500000000\",\"attributes\":[{\"key\":\"llm.model_name\",\"value\":{\"stringValue\":\"gpt-4o-mini\"}},{\"key\":\"llm.token_count.prompt\",\"value\":{\"intValue\":\"1000\"}},{\"key\":\"llm.token_count.completion\",\"value\":{\"intValue\":\"500\"}},{\"key\":\"llm.token_count.prompt_details.cache_read\",\"value\":{\"intValue\":\"400\"}}],\"status\":{\"code\":1}}]}]}]}"
+        let bytes: [u8] = body
+        let spans: Vec<Span> = parse_otlp_json(bytes, p)?
+        insert_spans(spans)?
+        let traces: Vec<TraceRow> = list_traces()?
+        assert traces.len() == 1
+        let .Some(t) = traces.get_view(0) else { assert false; return }
+        assert t.root_name == "agent.run"
+        assert t.service_name == "agent"
+        assert t.span_count == 2
+        assert t.total_tokens == 1500
+        assert t.cached_input_tokens == 400
+        assert near(t.cost_usd, 0.00042)
+        assert t.session_id == "sess"
+        assert t.status == "ok"
+        assert near(t.duration_ms, 2000.0)
+        let st: Stats = stats()?
+        assert st.trace_count == 1 && st.span_count == 2
+        assert near(st.total_cost_usd, 0.00042)
+        assert st.models.len() == 1
+        let detail: Option<TraceRow> = get_trace("0123456789abcdef0123456789abcdef")?
+        assert detail is .Some(_)
+        let rows: Vec<SpanRow> = get_spans("0123456789abcdef0123456789abcdef")?
+        assert rows.len() == 2
+    }
+}
+
+test "query parsing decodes percent escapes and plus" {
+    assert percent_decode("hello+world%21") == "hello world!"
+    let q = "limit=10&search=foo%20bar&status=ok"
+    assert query_get(q, "limit") == .Some("10")
+    assert query_get(q, "search") == .Some("foo bar")
+    assert query_get(q, "status") == .Some("ok")
+    assert query_get(q, "missing") is .None
+}

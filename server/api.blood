@@ -1,0 +1,384 @@
+namespace bloodtrace
+
+priv const CORS: str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Content-Encoding\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+priv const VERSION: str = "0.0.1"
+
+priv fn respond_json(mut tx: std.bytes.Bytes, status: u16, body: str, date: [u8], close: bool, mode: http.BodyMode) {
+    let resp: http.Response = http.Response {
+        status,
+        content_type: "application/json",
+        headers: CORS,
+        body: http.Body.Text(body.clone()),
+    }
+    http.write_response(mut tx, resp, date, close, mode)
+}
+
+priv fn error_body(message: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("error", message)
+    w.end_object()
+    w.finish()
+}
+
+priv fn respond_error(mut tx: std.bytes.Bytes, status: u16, message: str, date: [u8], close: bool, mode: http.BodyMode) {
+    respond_json(mut tx, status, error_body(message), date, close, mode)
+}
+
+priv fn header_value(rx: [u8], head: http.RequestHead, name: str) -> str {
+    let sp: std.bytes.Span = try { http.header(rx, head, name)? } catch { std.NotFound { .. } => std.bytes.Span { off: 0, len: 0 } }
+    let off: u64 = sp.off.to_u64()
+    let end: u64 = off + sp.len.to_u64()
+    std.text.from_utf8_lossy(rx[off..end])
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+priv fn percent_decode(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let bs: [u8] = s
+    let i: u64 = 0
+    while i < bs.len() {
+        let b: u8 = bs[i]
+        if b == '+' {
+            out.push_byte(32)
+            i += 1
+        } else if b == '%' && i + 2 < bs.len() {
+            if hex_nibble(bs[i + 1]) is .Some(hi) && hex_nibble(bs[i + 2]) is .Some(lo) {
+                out.push_byte(hi * 16 + lo)
+                i += 3
+            } else {
+                out.push_byte(b)
+                i += 1
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn query_get(q: str, key: str) -> Option<str> {
+    if q.len() == 0 { return .None }
+    for part in q.split("&") {
+        let eq: u64 = try { part.find("=")? } catch { NotFound { .. } => part.len() }
+        if part[0..eq] == key {
+            if eq < part.len() {
+                return .Some(percent_decode(part[eq + 1..part.len()].clone()))
+            }
+            return .Some("")
+        }
+    }
+    .None
+}
+
+priv fn parse_u64_param(q: str, key: str, fallback: u64) -> u64 {
+    if query_get(q, key) is .Some(v) {
+        let n: u64 = try { std.text.parse_u64(v)? } catch { std.Malformed { .. } => fallback, std.Overflow { .. } => fallback }
+        return n
+    }
+    fallback
+}
+
+priv fn trace_matches(
+    r: view TraceRow,
+    search: Option<str>,
+    service: Option<str>,
+    status: Option<str>,
+    model: Option<str>,
+    session_id: Option<str>,
+) -> bool {
+    if search is .Some(s) && s.len() > 0 {
+        let needle: str = std.text.lower(s)
+        let hit: bool = std.text.contains(std.text.lower(r.root_name), needle)
+            || std.text.contains(std.text.lower(r.service_name), needle)
+            || std.text.contains(std.text.lower(r.trace_id), needle)
+        if !hit { return false }
+    }
+    if service is .Some(s) && s.len() > 0 && r.service_name != s { return false }
+    if status is .Some(s) && s.len() > 0 && r.status != s { return false }
+    if model is .Some(s) && s.len() > 0 && !std.text.contains(r.models, s) { return false }
+    if session_id is .Some(s) && s.len() > 0 && r.session_id != s { return false }
+    true
+}
+
+priv fn write_trace_fields(mut w: std.json.Writer, r: view TraceRow) {
+    w.field_str("trace_id", r.trace_id)
+    w.field_str("root_name", r.root_name)
+    w.field_str("service_name", r.service_name)
+    w.field_str("start_time_unix_nano", std.text.show(r.start_ns))
+    w.field_str("start_time_iso", std.time.format_rfc3339(std.time.Timestamp { ns: r.start_ns }))
+    w.field_str("end_time_unix_nano", std.text.show(r.end_ns))
+    w.field_f64("duration_ms", r.duration_ms)
+    w.field_u64("span_count", r.span_count.to_u64())
+    w.field_u64("error_count", r.error_count.to_u64())
+    w.field_u64("prompt_tokens", r.prompt_tokens.to_u64())
+    w.field_u64("completion_tokens", r.completion_tokens.to_u64())
+    w.field_u64("total_tokens", r.total_tokens.to_u64())
+    w.field_u64("cached_input_tokens", r.cached_input_tokens.to_u64())
+    w.field_f64("cost_usd", r.cost_usd)
+    let models_val: std.json.Value = std.json.Value.parse(r.models) ?? (std.json.Value.parse("[]") ?? .Null)
+    w.field("models", models_val)
+    if r.session_id.len() > 0 {
+        w.field_str("session_id", r.session_id)
+    } else {
+        w.field_null("session_id")
+    }
+    w.field_str("status", r.status)
+}
+
+priv fn write_span_fields(mut w: std.json.Writer, s: view SpanRow) {
+    w.field_str("trace_id", s.trace_id)
+    w.field_str("span_id", s.span_id)
+    if s.parent_span_id.len() > 0 {
+        w.field_str("parent_span_id", s.parent_span_id)
+    } else {
+        w.field_null("parent_span_id")
+    }
+    w.field_str("name", s.name)
+    w.field_str("kind", s.kind)
+    w.field_str("service_name", s.service_name)
+    w.field_str("start_time_unix_nano", s.start_time_unix_nano)
+    w.field_str("end_time_unix_nano", s.end_time_unix_nano)
+    w.field_f64("duration_ms", s.duration_ms)
+    w.field_u64("status_code", s.status_code.to_u64())
+    let st: str = if s.status_code == 2 { "error" } else if s.status_code == 1 { "ok" } else { "unset" }
+    w.field_str("status", st)
+    w.field_str("status_message", s.status_message)
+    let attrs_val: std.json.Value = std.json.Value.parse(s.attributes) ?? (std.json.Value.parse("{}") ?? .Null)
+    w.field("attributes", attrs_val)
+    if s.model.len() > 0 { w.field_str("model", s.model) } else { w.field_null("model") }
+    if s.provider.len() > 0 { w.field_str("provider", s.provider) } else { w.field_null("provider") }
+    if s.span_kind.len() > 0 { w.field_str("span_kind", s.span_kind) } else { w.field_null("span_kind") }
+    w.field_u64("prompt_tokens", s.prompt_tokens.to_u64())
+    w.field_u64("completion_tokens", s.completion_tokens.to_u64())
+    w.field_u64("total_tokens", s.total_tokens.to_u64())
+    w.field_u64("cached_input_tokens", s.cached_input_tokens.to_u64())
+    w.field_f64("cost_usd", s.cost_usd)
+    if s.session_id.len() > 0 { w.field_str("session_id", s.session_id) } else { w.field_null("session_id") }
+}
+
+priv fn handle_health(date: [u8], close: bool, mut tx: std.bytes.Bytes, mode: http.BodyMode) needs { sql.Db } {
+    let tc: u64 = try { trace_count()? } catch { err => { respond_error(mut tx, 500, "storage error: ${std.text.show(err)}", date, close, mode); return } }
+    let sc: u64 = try { span_count()? } catch { err => { respond_error(mut tx, 500, "storage error: ${std.text.show(err)}", date, close, mode); return } }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ok", true)
+    w.field_str("service", "bloodtrace")
+    w.field_str("version", VERSION)
+    w.field_u64("trace_count", tc)
+    w.field_u64("span_count", sc)
+    w.end_object()
+    respond_json(mut tx, 200, w.finish(), date, close, mode)
+}
+
+priv fn handle_stats(date: [u8], close: bool, mut tx: std.bytes.Bytes, mode: http.BodyMode) needs { sql.Db } {
+    let st: Stats = try { stats()? } catch { err => { respond_error(mut tx, 500, "storage error: ${std.text.show(err)}", date, close, mode); return } }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("trace_count", st.trace_count)
+    w.field_u64("span_count", st.span_count)
+    w.field_u64("error_trace_count", st.error_trace_count)
+    w.field_u64("error_span_count", st.error_span_count)
+    w.field_u64("prompt_tokens", st.prompt_tokens)
+    w.field_u64("completion_tokens", st.completion_tokens)
+    w.field_u64("total_tokens", st.total_tokens)
+    w.field_f64("total_cost_usd", st.total_cost_usd)
+    w.key("models")
+    w.begin_array()
+    for i in 0..st.models.len() {
+        let .Some(m) = st.models.get_view(i) else { continue }
+        w.begin_object()
+        w.field_str("model", m.model)
+        w.field_u64("span_count", m.span_count)
+        w.field_u64("total_tokens", m.total_tokens)
+        w.field_f64("cost_usd", m.cost_usd)
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    respond_json(mut tx, 200, w.finish(), date, close, mode)
+}
+
+priv fn handle_traces(q: str, date: [u8], close: bool, mut tx: std.bytes.Bytes, mode: http.BodyMode) needs { sql.Db } {
+    let raw_limit: u64 = parse_u64_param(q, "limit", 50)
+    let limit: u64 = if raw_limit == 0 { 50 } else if raw_limit > 500 { 500 } else { raw_limit }
+    let offset: u64 = parse_u64_param(q, "offset", 0)
+    let search: Option<str> = query_get(q, "search")
+    let service: Option<str> = query_get(q, "service")
+    let status: Option<str> = query_get(q, "status")
+    let model: Option<str> = query_get(q, "model")
+    let session_id: Option<str> = query_get(q, "session_id")
+    let all: Vec<TraceRow> = try { list_traces()? } catch { err => { respond_error(mut tx, 500, "storage error: ${std.text.show(err)}", date, close, mode); return } }
+    let indices: Vec<u64> = Vec.new()
+    for i in 0..all.len() {
+        let .Some(r) = all.get_view(i) else { continue }
+        if trace_matches(r, search, service, status, model, session_id) {
+            indices.push(i)
+        }
+    }
+    let total: u64 = indices.len()
+    let start: u64 = if offset < total { offset } else { total }
+    let end: u64 = std.num.min<u64>(start + limit, total)
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("traces")
+    w.begin_array()
+    for k in start..end {
+        let idx: u64 = indices.get_cloned(k) ?? 0
+        let .Some(r) = all.get_view(idx) else { continue }
+        w.begin_object()
+        write_trace_fields(mut w, r)
+        w.end_object()
+    }
+    w.end_array()
+    w.field_u64("total", total)
+    w.field_u64("limit", limit)
+    w.field_u64("offset", offset)
+    w.end_object()
+    respond_json(mut tx, 200, w.finish(), date, close, mode)
+}
+
+priv fn handle_trace_detail(trace_id: str, date: [u8], close: bool, mut tx: std.bytes.Bytes, mode: http.BodyMode) needs { sql.Db } {
+    let found: Option<TraceRow> = try { get_trace(trace_id)? } catch { err => { respond_error(mut tx, 500, "storage error: ${std.text.show(err)}", date, close, mode); return } }
+    let .Some(t) = found else { respond_error(mut tx, 404, "trace not found", date, close, mode); return }
+    let spans: Vec<SpanRow> = try { get_spans(trace_id)? } catch { err => { respond_error(mut tx, 500, "storage error: ${std.text.show(err)}", date, close, mode); return } }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("trace")
+    w.begin_object()
+    write_trace_fields(mut w, t)
+    w.end_object()
+    w.key("spans")
+    w.begin_array()
+    for i in 0..spans.len() {
+        let .Some(s) = spans.get_view(i) else { continue }
+        w.begin_object()
+        write_span_fields(mut w, s)
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    respond_json(mut tx, 200, w.finish(), date, close, mode)
+}
+
+priv fn content_type_for(name: str) -> str {
+    if name.ends_with(".html") { "text/html; charset=utf-8" }
+    else if name.ends_with(".js") { "application/javascript; charset=utf-8" }
+    else if name.ends_with(".css") { "text/css; charset=utf-8" }
+    else if name.ends_with(".json") { "application/json" }
+    else if name.ends_with(".svg") { "image/svg+xml" }
+    else if name.ends_with(".png") { "image/png" }
+    else if name.ends_with(".ico") { "image/x-icon" }
+    else { "application/octet-stream" }
+}
+
+priv fn handle_static(ui_dir: str, path: str, date: [u8], close: bool, mut tx: std.bytes.Bytes, mode: http.BodyMode) needs { std.sys.Fs } {
+    let name: str = if path == "/" { "index.html" } else { path[1..path.len()].clone() }
+    if name.len() == 0 || std.text.contains(name, "/") || std.text.contains(name, "..") {
+        respond_error(mut tx, 404, "not found", date, close, mode)
+        return
+    }
+    let full: str = std.path.join(ui_dir, name)
+    let bytes: Vec<u8> = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => { respond_error(mut tx, 404, "not found", date, close, mode); return } }
+    let resp: http.Response = http.Response {
+        status: 200,
+        content_type: content_type_for(name),
+        headers: "",
+        body: http.Body.Bytes(bytes),
+    }
+    http.write_response(mut tx, resp, date, close, mode)
+}
+
+priv fn handle_ingest(req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes, pricing: Pricing) needs { sql.Db } {
+    let off: u64 = req.body.off.to_u64()
+    let len: u64 = req.body.len.to_u64()
+    let body: [u8] = rx[off..off + len]
+    let ct: str = std.text.lower(header_value(rx, req.head, "content-type"))
+    let spans: Vec<Span> = try {
+        if std.text.contains(ct, "json") {
+            parse_otlp_json(body, pricing)?
+        } else if std.text.contains(ct, "protobuf") {
+            parse_otlp_proto(body, pricing)?
+        } else {
+            // Sniff: JSON objects start with `{` or whitespace then `{`.
+            let first: u8 = if body.len() > 0 { body[0] } else { 0 }
+            if first == '{' || first == ' ' || first == '\n' || first == '\r' || first == '\t' {
+                parse_otlp_json(body, pricing)?
+            } else {
+                parse_otlp_proto(body, pricing)?
+            }
+        }
+    } catch {
+        BadInput { .. } => {
+            respond_error(mut tx, 400, "malformed OTLP body", date, close, http.BodyMode.Full)
+            return
+        },
+    }
+    try {
+        insert_spans(spans)?
+    } catch {
+        err => {
+            respond_error(mut tx, 500, "storage error: ${std.text.show(err)}", date, close, http.BodyMode.Full)
+            return
+        },
+    }
+    respond_json(mut tx, 200, "{}", date, close, http.BodyMode.Full)
+}
+
+priv layer Api(ui_dir: str, pricing: Pricing): http.ConnHandler needs { sql.Db, std.sys.Fs } {
+    fn check_head(_head: http.RequestHead, _rx: [u8], _date: [u8], mut _tx: std.bytes.Bytes) -> bool { true }
+
+    fn handle(req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let method: http.Method = req.head.method
+        let path: str = http.path(rx, req.head)
+        let mode: http.BodyMode = if method is .Head { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
+
+        if method is .Options {
+            let resp: http.Response = http.Response {
+                status: 204,
+                content_type: "text/plain",
+                headers: CORS,
+                body: http.Body.Empty,
+            }
+            http.write_response(mut tx, resp, date, close, mode)
+            return
+        }
+
+        if method is .Post && (path == "/v1/traces" || path == "/v1/traces/" || path == "/api/otlp/v1/traces") {
+            handle_ingest(req, rx, date, close, mut tx, pricing)
+            return
+        }
+
+        if method is .Get || method is .Head {
+            if path == "/api/health" {
+                handle_health(date, close, mut tx, mode)
+                return
+            }
+            if path == "/api/stats" {
+                handle_stats(date, close, mut tx, mode)
+                return
+            }
+            if path == "/api/traces" {
+                let q: str = http.query_text(rx, req.head)
+                handle_traces(q, date, close, mut tx, mode)
+                return
+            }
+            if path.starts_with("/api/traces/") {
+                let id: str = path[12..path.len()].clone()
+                handle_trace_detail(id, date, close, mut tx, mode)
+                return
+            }
+            handle_static(ui_dir, path, date, close, mut tx, mode)
+            return
+        }
+
+        respond_error(mut tx, 404, "not found", date, close, mode)
+    }
+}

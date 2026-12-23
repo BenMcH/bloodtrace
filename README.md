@@ -31,4 +31,13 @@ Then open http://127.0.0.1:6006/ and point an OTLP/HTTP JSON exporter at:
 http://127.0.0.1:6006/v1/traces
 ```
 
+## OpenInference / OpenTelemetry
+
+```sh
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:6006
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+```
+
+BloodTrace accepts OTLP/HTTP protobuf and JSON at `/v1/traces`. See `server/README.md` for the OpenInference attribute mapping, the input/cached-input/output pricing table (`server/pricing.json`), `--pricing` overrides, and the end-to-end smoke test (`server/smoke/run_smoke.sh`).
+
 See `CONTRACT.md` for the API and cost-tracking rules.

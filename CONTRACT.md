@@ -101,6 +101,7 @@ Extract from attributes, preferring OpenInference names then GenAI aliases:
 - prompt_tokens: `llm.token_count.prompt`, then `gen_ai.usage.input_tokens`
 - completion_tokens: `llm.token_count.completion`, then `gen_ai.usage.output_tokens`
 - total_tokens: `llm.token_count.total`, then `gen_ai.usage.total_tokens`, else prompt+completion if available
+- cached_input_tokens: `llm.token_count.prompt_details.cache_read`, `llm.token_count.prompt_details.cache_input`, then `gen_ai.usage.cache_read.input_tokens`
 - session_id: `session.id`, `openinference.session.id`, or `gen_ai.conversation.id`
 - span_kind: `openinference.span.kind` (e.g. LLM, CHAIN, TOOL, RETRIEVER, AGENT, EMBEDDING)
 - Keep ALL span attributes in the attribute map so the UI can inspect `input.value`, `output.value`, `input.mime_type`, `output.mime_type`, messages, etc. OpenInference attributes include `openinference.span.kind`, `llm.model_name`, `llm.provider`, `llm.token_count.prompt/completion/total`, `llm.cost.total`, `input.value`, `output.value`, `llm.input_messages.*`, `llm.output_messages.*`, `session.id`.
@@ -111,17 +112,24 @@ Numeric coercion: accept JSON numbers or decimal numeric strings; ignore invalid
 
 Per span:
 1. If attribute `llm.cost.total` or `gen_ai.cost.total` exists and parses as a non-negative number, use it as `cost_usd`.
-2. Otherwise compute from model pricing:
-   `cost_usd = prompt_tokens * input_per_million / 1_000_000 + completion_tokens * output_per_million / 1_000_000`
+2. Otherwise compute from model pricing with input, cached input, and output rates:
+   ```text
+   cached = min(cached_input_tokens, prompt_tokens)
+   uncached = prompt_tokens - cached
+   cost_usd = (uncached * input_per_million
+             + cached * cached_input_per_million
+             + completion_tokens * output_per_million) / 1_000_000
+   ```
    using the built-in pricing table, overridable/extendable via `--pricing PATH`.
 3. Unknown model or missing token counts => cost 0 (do not guess).
+4. `cached_input_per_million` defaults to `input_per_million` when omitted in a pricing override.
 
 Pricing file schema:
 
 ```json
 {
   "models": {
-    "gpt-4o-mini": {"input_per_million": 0.15, "output_per_million": 0.60}
+    "gpt-4o-mini": {"input_per_million": 0.15, "output_per_million": 0.60, "cached_input_per_million": 0.075}
   }
 }
 ```
@@ -217,6 +225,7 @@ Returns `{"trace": <summary>, "spans": [ ... ]}` or 404 `{"error":"trace not fou
   "prompt_tokens": 120,
   "completion_tokens": 45,
   "total_tokens": 165,
+  "cached_input_tokens": 0,
   "cost_usd": 0.000045,
   "session_id": null
 }

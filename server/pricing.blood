@@ -1,0 +1,139 @@
+namespace bloodtrace
+
+/// Price per million tokens in USD for one model.
+@derive(Copy, Eq, Show)
+pub struct ModelPrice {
+    pub input_per_million: f64
+    pub output_per_million: f64
+    pub cached_input_per_million: f64
+}
+
+/// Model pricing table, keyed by lowercase model name.
+pub struct Pricing {
+    models: Map<str, ModelPrice>
+}
+
+priv fn put_model(mut models: Map<str, ModelPrice>, name: str, input: f64, output: f64, cached_input: f64) {
+    models.insert(name.clone(), ModelPrice { input_per_million: input, output_per_million: output, cached_input_per_million: cached_input })
+}
+
+priv fn parse_price_num(v: std.json.Value, field: str) -> f64 fails { BadInput } {
+    if v.as_f64() is .Some(x) {
+        if std.f64.is_finite(x) && x >= 0.0 {
+            return x
+        }
+    }
+    fail BadInput { message: "invalid pricing value for `${field}`" }
+}
+
+priv fn parse_override(text: str, mut models: Map<str, ModelPrice>) fails { BadInput } {
+    let root: std.json.Value = try {
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => fail BadInput { message: "invalid pricing JSON" },
+    }
+    let .Some(models_val) = root.get_view("models") else {
+        fail BadInput { message: "pricing JSON must contain a `models` object" }
+    }
+    let payload: std.json.Value = models_val.to_owned()
+    for_each_model_entry(payload, mut models)?
+}
+
+priv fn for_each_model_entry(v: std.json.Value, mut models: Map<str, ModelPrice>) fails { BadInput } {
+    match v {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                let key: str = keys.get(i)
+                let entry: std.json.Value = values.get(i)
+                let input: f64 = if entry.get_view("input_per_million") is .Some(x) {
+                    parse_price_num(x, "input_per_million")?
+                } else {
+                    fail BadInput { message: "model `${key}` missing input_per_million" }
+                }
+                let output: f64 = if entry.get_view("output_per_million") is .Some(y) {
+                    parse_price_num(y, "output_per_million")?
+                } else {
+                    fail BadInput { message: "model `${key}` missing output_per_million" }
+                }
+                let cached_input: f64 = if entry.get_view("cached_input_per_million") is .Some(z) {
+                    parse_price_num(z, "cached_input_per_million")?
+                } else {
+                    input
+                }
+                models.insert(std.text.lower(key), ModelPrice { input_per_million: input, output_per_million: output, cached_input_per_million: cached_input })
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => {
+            fail BadInput { message: "pricing `models` must be an object" }
+        },
+    }
+}
+
+/// Built-in prices (USD per million tokens), optionally extended/overridden by a JSON pricing file.
+pub fn Pricing.load(override_text: Option<str>) -> Pricing fails { BadInput } {
+    let models: Map<str, ModelPrice> = Map.new()
+    put_model(mut models, "gpt-4o", 2.50, 10.00, 1.25)
+    put_model(mut models, "gpt-4o-mini", 0.15, 0.60, 0.075)
+    put_model(mut models, "gpt-4.1", 2.00, 8.00, 0.50)
+    put_model(mut models, "gpt-4.1-mini", 0.40, 1.60, 0.10)
+    put_model(mut models, "gpt-4.1-nano", 0.10, 0.40, 0.025)
+    put_model(mut models, "o1", 15.00, 60.00, 7.50)
+    put_model(mut models, "o1-mini", 3.00, 12.00, 1.50)
+    put_model(mut models, "o3", 10.00, 40.00, 2.50)
+    put_model(mut models, "o3-mini", 1.10, 4.40, 0.55)
+    put_model(mut models, "o4-mini", 1.10, 4.40, 0.275)
+    put_model(mut models, "claude-3-5-sonnet", 3.00, 15.00, 0.30)
+    put_model(mut models, "claude-3-5-haiku", 0.80, 4.00, 0.08)
+    put_model(mut models, "claude-3-7-sonnet", 3.00, 15.00, 0.30)
+    put_model(mut models, "claude-sonnet-4", 3.00, 15.00, 0.30)
+    put_model(mut models, "claude-opus-4", 15.00, 75.00, 1.50)
+    put_model(mut models, "claude-haiku-4", 1.00, 5.00, 0.10)
+    put_model(mut models, "gemini-1.5-pro", 1.25, 5.00, 0.3125)
+    put_model(mut models, "gemini-1.5-flash", 0.075, 0.30, 0.01875)
+    put_model(mut models, "gemini-2.0-flash", 0.10, 0.40, 0.025)
+    put_model(mut models, "gemini-2.5-pro", 1.25, 10.00, 0.31)
+    put_model(mut models, "gemini-2.5-flash", 0.30, 2.50, 0.075)
+    put_model(mut models, "deepseek-chat", 0.27, 1.10, 0.07)
+    put_model(mut models, "deepseek-reasoner", 0.55, 2.19, 0.14)
+    if override_text is .Some(text) {
+        parse_override(text, mut models)?
+    }
+    Pricing { models }
+}
+
+/// Case-insensitive exact lookup, then longest substring match for dated/provider-prefixed names.
+pub fn Pricing.lookup(pricing: Pricing, model: str) -> Option<ModelPrice> {
+    let lower: str = std.text.lower(std.text.trim(model))
+    if lower.len() == 0 {
+        return .None
+    }
+    if pricing.models.get_view(lower) is .Some(p) {
+        return .Some(ModelPrice { input_per_million: p.input_per_million, output_per_million: p.output_per_million, cached_input_per_million: p.cached_input_per_million })
+    }
+    let best_key: str = ""
+    let best_len: u64 = 0
+    let keys: [str] = pricing.models.keys_view()
+    for k in keys {
+        if k.len() > best_len && lower.contains(k) {
+            best_key = k.clone()
+            best_len = k.len()
+        }
+    }
+    if best_len > 0 && pricing.models.get_view(best_key) is .Some(p) {
+        return .Some(ModelPrice { input_per_million: p.input_per_million, output_per_million: p.output_per_million, cached_input_per_million: p.cached_input_per_million })
+    }
+    .None
+}
+
+pub fn Pricing.cost_for(pricing: Pricing, model: str, prompt_tokens: u64, completion_tokens: u64, cached_input_tokens: u64) -> f64 {
+    if model.len() == 0 {
+        return 0.0
+    }
+    let .Some(p) = pricing.lookup(model) else { return 0.0 }
+    let cached: u64 = std.num.min<u64>(cached_input_tokens, prompt_tokens)
+    let uncached: u64 = prompt_tokens - cached
+    (uncached.to_f64() * p.input_per_million
+        + cached.to_f64() * p.cached_input_per_million
+        + completion_tokens.to_f64() * p.output_per_million) / 1_000_000.0
+}

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>BloodTrace</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+        <path fill="currentColor" d="M12 2.2c-.4 0-.75.2-.97.55C8.6 6.45 4.5 11.9 4.5 15.4A7.5 7.5 0 0 0 12 22.9a7.5 7.5 0 0 0 7.5-7.5c0-3.5-4.1-8.95-6.53-12.65A1.16 1.16 0 0 0 12 2.2Zm0 16.8a3.7 3.7 0 0 1-3.7-3.6c0-.55.45-1 1-1s1 .45 1 1c0 .9.75 1.6 1.7 1.6.55 0 1 .45 1 1s-.45 1-1 1Z"/>
+      </svg>
+      <div class="brand-text">
+        <span class="brand-name">BloodTrace</span>
+        <span class="brand-sub">LLM traces &amp; cost</span>
+      </div>
+    </div>
+    <div class="controls">
+      <label class="toggle" title="Refresh data every 5 seconds">
+        <input type="checkbox" id="auto-refresh">
+        <span class="toggle-track" aria-hidden="true"></span>
+        <span class="toggle-label">Auto-refresh <span class="muted">5s</span></span>
+      </label>
+      <button type="button" id="refresh-btn" class="btn btn-primary">
+        <span class="refresh-icon" aria-hidden="true">&#x21bb;</span>
+        <span>Refresh</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <noscript>
+      <div class="error-banner">BloodTrace UI requires JavaScript.</div>
+    </noscript>
+
+    <section id="stats-section" class="stats-section" aria-label="Summary statistics">
+      <div id="stats-grid" class="stats-grid"></div>
+      <div id="models-breakdown"></div>
+    </section>
+
+    <div class="layout">
+      <aside class="traces-pane panel" aria-label="Traces">
+        <div class="pane-head">
+          <h2>Traces</h2>
+          <div id="traces-meta" class="muted small"></div>
+        </div>
+        <div class="search-row">
+          <input id="search-input" type="search" placeholder="Search name, service, or trace ID&hellip;" autocomplete="off" spellcheck="false" aria-label="Search traces">
+          <button id="search-clear" class="btn btn-ghost clear-btn" type="button" hidden aria-label="Clear search">&times;</button>
+        </div>
+        <div id="trace-list" class="trace-list" aria-live="polite"></div>
+      </aside>
+
+      <section id="detail-pane" class="detail-pane panel" aria-label="Trace detail">
+        <div id="detail-content"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

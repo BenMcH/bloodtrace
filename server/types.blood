@@ -1,0 +1,39 @@
+namespace bloodtrace
+
+/// A malformed or unsupported request payload.
+pub struct BadInput {
+    pub message: str,
+}
+
+/// CLI/server configuration.
+pub struct Config {
+    pub port: u16
+    pub host: str
+    pub db_path: str
+    pub ui_dir: str
+}
+
+/// One normalized OTLP span stored in BloodTrace.
+pub struct Span {
+    pub trace_id: str
+    pub span_id: str
+    pub parent_span_id: str
+    pub name: str
+    pub kind: str
+    pub service_name: str
+    pub start_time_unix_nano: str
+    pub end_time_unix_nano: str
+    pub duration_ms: f64
+    pub status_code: u64
+    pub status_message: str
+    pub attributes: str
+    pub model: str
+    pub provider: str
+    pub span_kind: str
+    pub prompt_tokens: u64
+    pub completion_tokens: u64
+    pub total_tokens: u64
+    pub cached_input_tokens: u64
+    pub cost_usd: f64
+    pub session_id: str
+}

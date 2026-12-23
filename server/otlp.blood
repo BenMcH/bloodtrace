@@ -1,0 +1,651 @@
+namespace bloodtrace
+
+priv fn kind_name(code: u64) -> str {
+    if code == 1 { "internal" }
+    else if code == 2 { "server" }
+    else if code == 3 { "client" }
+    else if code == 4 { "producer" }
+    else if code == 5 { "consumer" }
+    else { "unspecified" }
+}
+
+priv fn status_name(code: u64) -> str {
+    if code == 2 { "error" } else if code == 1 { "ok" } else { "unset" }
+}
+
+priv fn normalize_hex(raw: str) -> Option<str> {
+    let s: str = std.text.lower(std.text.trim(raw))
+    if s.len() == 0 {
+        return .None
+    }
+    let bs: [u8] = s
+    for i in 0..bs.len() {
+        if !std.text.is_ascii_hexdigit(bs[i]) {
+            return .None
+        }
+    }
+    .Some(s)
+}
+
+priv fn parse_u64_loose(raw: str) -> Option<u64> {
+    let s: str = std.text.trim(raw)
+    if s.len() == 0 {
+        return .None
+    }
+    let parsed: u64 = try {
+        std.text.parse_u64(s)?
+    } catch {
+        std.Malformed { .. } => {
+            let f: f64 = try { std.num.parse_f64(s)? } catch { std.Malformed { .. } => return .None }
+            if !std.f64.is_finite(f) || f < 0.0 {
+                return .None
+            }
+            return .Some(f.to_u64())
+        },
+        std.Overflow { .. } => return .None,
+    }
+    .Some(parsed)
+}
+
+priv fn parse_f64_loose(raw: str) -> Option<f64> {
+    let s: str = std.text.trim(raw)
+    if s.len() == 0 {
+        return .None
+    }
+    let f: f64 = try {
+        std.num.parse_f64(s)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    if !std.f64.is_finite(f) {
+        return .None
+    }
+    .Some(f)
+}
+
+priv fn attr_get(attrs: Map<str, str>, key: str) -> Option<str> {
+    attrs.get_cloned(key)
+}
+
+priv fn attr_first(attrs: Map<str, str>, keys: [str]) -> Option<str> {
+    for k in keys {
+        if attrs.get_cloned(k) is .Some(v) {
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+priv fn attr_first_text(attrs: Map<str, str>, keys: [str]) -> str {
+    if attr_first(attrs, keys) is .Some(v) { v } else { "" }
+}
+
+priv fn attr_first_u64(attrs: Map<str, str>, keys: [str]) -> Option<u64> {
+    for k in keys {
+        if attrs.get_view(k) is .Some(v) {
+            if parse_u64_loose(v.clone()) is .Some(n) {
+                return .Some(n)
+            }
+        }
+    }
+    .None
+}
+
+priv fn attr_first_f64(attrs: Map<str, str>, keys: [str]) -> Option<f64> {
+    for k in keys {
+        if attrs.get_view(k) is .Some(v) {
+            if parse_f64_loose(v.clone()) is .Some(n) {
+                return .Some(n)
+            }
+        }
+    }
+    .None
+}
+
+priv fn attrs_to_json(attrs: Map<str, str>) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    let keys: [str] = attrs.keys_view()
+    let vals: [str] = attrs.values_view()
+    for i in 0..keys.len() {
+        w.field_str(keys[i], vals[i])
+    }
+    w.end_object()
+    w.finish()
+}
+
+priv fn value_to_attr_str(v: std.json.Value) -> str {
+    match v {
+        .Null => "",
+        .Bool { value } => if value { "true" } else { "false" },
+        .Number { value } => value.text.clone(),
+        .Str { value } => value.clone(),
+        .List { .. } => std.json.Value.encode(v),
+        .Object { .. } => std.json.Value.encode(v),
+    }
+}
+
+/// Build a span from normalized fields and attributes, extracting aliases and computing cost.
+pub fn make_span(
+    trace_id: str,
+    span_id: str,
+    parent_span_id: str,
+    name: str,
+    kind_code: u64,
+    start_ns: u64,
+    end_ns: u64,
+    attrs: Map<str, str>,
+    service_name: str,
+    status_code: u64,
+    status_message: str,
+    pricing: Pricing,
+) -> Span {
+    let model: str = attr_first_text(attrs, ["llm.model_name", "gen_ai.response.model", "gen_ai.request.model"])
+    let provider: str = attr_first_text(attrs, ["llm.provider", "gen_ai.provider.name"])
+    let span_kind: str = attr_first_text(attrs, ["openinference.span.kind"])
+    let session_id: str = attr_first_text(attrs, ["session.id", "openinference.session.id", "gen_ai.conversation.id"])
+    let prompt_opt: Option<u64> = attr_first_u64(attrs, ["llm.token_count.prompt", "gen_ai.usage.input_tokens"])
+    let completion_opt: Option<u64> = attr_first_u64(attrs, ["llm.token_count.completion", "gen_ai.usage.output_tokens"])
+    let total_opt: Option<u64> = attr_first_u64(attrs, ["llm.token_count.total", "gen_ai.usage.total_tokens"])
+    let cached_opt: Option<u64> = attr_first_u64(attrs, ["llm.token_count.prompt_details.cache_read", "llm.token_count.prompt_details.cache_input", "gen_ai.usage.cache_read.input_tokens"])
+    let prompt_tokens: u64 = prompt_opt ?? 0
+    let completion_tokens: u64 = completion_opt ?? 0
+    let total_tokens: u64 = if total_opt is .Some(t) {
+        t
+    } else if prompt_opt is .Some(_) || completion_opt is .Some(_) {
+        prompt_tokens + completion_tokens
+    } else {
+        0
+    }
+    let cached_input_tokens: u64 = cached_opt ?? 0
+    let explicit_cost: Option<f64> = attr_first_f64(attrs, ["llm.cost.total", "gen_ai.cost.total"])
+    let cost_usd: f64 = if explicit_cost is .Some(c) && c >= 0.0 {
+        c
+    } else {
+        pricing.cost_for(model, prompt_tokens, completion_tokens, cached_input_tokens)
+    }
+    let duration_ms: f64 = if end_ns >= start_ns {
+        (end_ns - start_ns).to_f64() / 1_000_000.0
+    } else {
+        0.0
+    }
+    let svc: str = if service_name.len() > 0 { service_name.clone() } else { "unknown_service" }
+    Span {
+        trace_id: trace_id.clone(),
+        span_id: span_id.clone(),
+        parent_span_id: parent_span_id.clone(),
+        name: name.clone(),
+        kind: kind_name(kind_code),
+        service_name: svc,
+        start_time_unix_nano: std.text.show(start_ns),
+        end_time_unix_nano: std.text.show(end_ns),
+        duration_ms,
+        status_code,
+        status_message: status_message.clone(),
+        attributes: attrs_to_json(attrs),
+        model,
+        provider,
+        span_kind,
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        cached_input_tokens,
+        cost_usd,
+        session_id,
+    }
+}
+
+// ---------- OTLP/JSON ----------
+
+priv fn json_value_text(v: std.json.Value) -> Option<str> {
+    if v.is_str() {
+        if v.as_str() is .Some(s) { return .Some(s) } else { return .None }
+    }
+    if v.is_number() {
+        if v.as_f64() is .Some(_) {
+            match v {
+                .Number { value } => return .Some(value.text.clone()),
+                _ => return .None,
+            }
+        }
+    }
+    .None
+}
+
+priv fn json_bool_text(v: std.json.Value) -> Option<str> {
+    if v.as_bool() is .Some(b) {
+        if b { return .Some("true") } else { return .Some("false") }
+    }
+    .None
+}
+
+priv fn json_any_to_value(v: std.json.Value) -> std.json.Value {
+    if v.get_view("stringValue") is .Some(sv) {
+        if sv.as_str() is .Some(s) { return .Str { value: s } }
+        return .Null
+    }
+    if v.get_view("intValue") is .Some(iv) {
+        if json_value_text(iv) is .Some(t) {
+            if parse_u64_loose(t) is .Some(n) { return std.json.Value.from_u64(n) }
+            return .Str { value: t }
+        }
+        return .Null
+    }
+    if v.get_view("doubleValue") is .Some(dv) {
+        if json_value_text(dv) is .Some(t) {
+            if parse_f64_loose(t) is .Some(f) { return std.json.Value.from_f64(f) }
+            return .Str { value: t }
+        }
+        return .Null
+    }
+    if v.get_view("boolValue") is .Some(bv) {
+        if bv.as_bool() is .Some(b) { return .Bool { value: b } }
+        return .Null
+    }
+    if v.get_view("arrayValue") is .Some(av) {
+        let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        if av.get_view("values") is .Some(vals) {
+            let owned: std.json.Value = vals.to_owned()
+            for i in 0..std.json.Value.len(owned) {
+                if std.json.Value.at_view(owned, i) is .Some(item) {
+                    items.push(json_any_to_value(item.to_owned()))
+                }
+            }
+        }
+        return .List { items }
+    }
+    if v.get_view("kvlistValue") is .Some(kv) {
+        let keys: buf<str> = std.buf.new<str>()
+        let vals: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        if kv.get_view("values") is .Some(list) {
+            let owned: std.json.Value = list.to_owned()
+            for i in 0..std.json.Value.len(owned) {
+                if std.json.Value.at_view(owned, i) is .Some(entry) {
+                    let e: std.json.Value = entry.to_owned()
+                    let k: str = if e.get_view("key") is .Some(kvkey) {
+                        kvkey.as_str() ?? ""
+                    } else {
+                        ""
+                    }
+                    let val: std.json.Value = if e.get_view("value") is .Some(ev) {
+                        json_any_to_value(ev.to_owned())
+                    } else {
+                        .Null
+                    }
+                    keys.push(k)
+                    vals.push(val)
+                }
+            }
+        }
+        return .Object { keys, values: vals }
+    }
+    if v.get_view("bytesValue") is .Some(bv) {
+        if bv.as_str() is .Some(s) { return .Str { value: s } }
+        return .Null
+    }
+    if v.is_str() {
+        if v.as_str() is .Some(s) { return .Str { value: s } }
+    }
+    if v.is_bool() {
+        if v.as_bool() is .Some(b) { return .Bool { value: b } }
+    }
+    if v.is_number() {
+        if v.as_f64() is .Some(f) { return std.json.Value.from_f64(f) }
+    }
+    .Null
+}
+
+priv fn json_attr_value_to_str(v: std.json.Value) -> str {
+    if v.get_view("stringValue") is .Some(x) {
+        return x.as_str() ?? ""
+    }
+    if v.get_view("intValue") is .Some(x) {
+        return json_value_text(x.to_owned()) ?? ""
+    }
+    if v.get_view("doubleValue") is .Some(x) {
+        return json_value_text(x.to_owned()) ?? ""
+    }
+    if v.get_view("boolValue") is .Some(x) {
+        return json_bool_text(x.to_owned()) ?? ""
+    }
+    if v.get_view("bytesValue") is .Some(x) {
+        return x.as_str() ?? ""
+    }
+    if v.get_view("arrayValue") is .Some(_) || v.get_view("kvlistValue") is .Some(_) {
+        return std.json.Value.encode(json_any_to_value(v))
+    }
+    if v.is_str() {
+        return v.as_str() ?? ""
+    }
+    if v.is_bool() {
+        return json_bool_text(v) ?? ""
+    }
+    if v.is_number() {
+        return json_value_text(v) ?? ""
+    }
+    ""
+}
+
+priv fn json_attrs(v: std.json.Value) -> Map<str, str> {
+    let attrs: Map<str, str> = Map.new()
+    let .Some(list_view) = v.get_view("attributes") else { return attrs }
+    let list: std.json.Value = list_view.to_owned()
+    if !list.is_array() {
+        return attrs
+    }
+    for i in 0..std.json.Value.len(list) {
+        let .Some(iv) = std.json.Value.at_view(list, i) else { continue }
+        let item: std.json.Value = iv.to_owned()
+        let key: str = if item.get_view("key") is .Some(kv) {
+            kv.as_str() ?? ""
+        } else {
+            ""
+        }
+        if key.len() == 0 {
+            continue
+        }
+        let val: str = if item.get_view("value") is .Some(valv) {
+            json_attr_value_to_str(valv.to_owned())
+        } else {
+            ""
+        }
+        attrs.insert(key, val)
+    }
+    attrs
+}
+
+priv fn json_time_ns(v: std.json.Value) -> Option<u64> {
+    if v.is_str() {
+        if v.as_str() is .Some(s) {
+            return parse_u64_loose(s)
+        }
+        return .None
+    }
+    if v.is_number() {
+        if v.as_u64() is .Some(n) { return .Some(n) }
+        if json_value_text(v) is .Some(s) { return parse_u64_loose(s) }
+        return .None
+    }
+    .None
+}
+
+priv fn json_scalar_u64(v: std.json.Value) -> Option<u64> {
+    if v.is_number() {
+        if v.as_u64() is .Some(n) { return .Some(n) }
+        if json_value_text(v) is .Some(s) { return parse_u64_loose(s) }
+        return .None
+    }
+    if v.is_str() {
+        if v.as_str() is .Some(s) { return parse_u64_loose(s) }
+        return .None
+    }
+    .None
+}
+
+priv fn parse_json_span(span_v: std.json.Value, service_name: str, pricing: Pricing) -> Span fails { BadInput } {
+    let trace_raw: str = if span_v.get_view("traceId") is .Some(v) && v.as_str() is .Some(s) { s } else {
+        fail BadInput { message: "span missing traceId" }
+    }
+    let span_raw: str = if span_v.get_view("spanId") is .Some(v) && v.as_str() is .Some(s) { s } else {
+        fail BadInput { message: "span missing spanId" }
+    }
+    let .Some(trace_id) = normalize_hex(trace_raw) else { fail BadInput { message: "invalid traceId" } }
+    let .Some(span_id) = normalize_hex(span_raw) else { fail BadInput { message: "invalid spanId" } }
+    let parent_id: str = if span_v.get_view("parentSpanId") is .Some(v) && v.as_str() is .Some(s) {
+        if std.text.trim(s).len() == 0 { "" }
+        else if normalize_hex(s) is .Some(p) { p }
+        else { fail BadInput { message: "invalid parentSpanId" } }
+    } else {
+        ""
+    }
+    let name: str = if span_v.get_view("name") is .Some(v) && v.as_str() is .Some(s) { s } else { "unknown" }
+    let kind_code: u64 = if span_v.get_view("kind") is .Some(v) {
+        json_scalar_u64(v.to_owned()) ?? 0
+    } else {
+        0
+    }
+    let start_ns: u64 = if span_v.get_view("startTimeUnixNano") is .Some(v) {
+        json_time_ns(v.to_owned()) ?? 0
+    } else {
+        0
+    }
+    let end_ns: u64 = if span_v.get_view("endTimeUnixNano") is .Some(v) {
+        json_time_ns(v.to_owned()) ?? start_ns
+    } else {
+        start_ns
+    }
+    let attrs: Map<str, str> = json_attrs(span_v)
+    let status_code: u64 = 0
+    let status_message: str = ""
+    if span_v.get_view("status") is .Some(st) {
+        let s: std.json.Value = st.to_owned()
+        if s.get_view("code") is .Some(cv) {
+            status_code = json_scalar_u64(cv.to_owned()) ?? 0
+        }
+        if s.get_view("message") is .Some(mv) {
+            if mv.as_str() is .Some(ms) { status_message = ms }
+        }
+    }
+    make_span(trace_id, span_id, parent_id, name, kind_code, start_ns, end_ns, attrs, service_name, status_code, status_message, pricing)
+}
+
+priv fn parse_json_resource_span(rs_v: std.json.Value, pricing: Pricing, mut out: Vec<Span>) fails { BadInput } {
+    let service_name: str = "unknown_service"
+    if rs_v.get_view("resource") is .Some(resource_v) {
+        let resource: std.json.Value = resource_v.to_owned()
+        let res_attrs: Map<str, str> = json_attrs(resource)
+        if attr_get(res_attrs, "service.name") is .Some(s) && s.len() > 0 {
+            service_name = s
+        }
+    }
+    let .Some(scope_view) = rs_v.get_view("scopeSpans") else { return }
+    let scope_list: std.json.Value = scope_view.to_owned()
+    if !scope_list.is_array() {
+        return
+    }
+    for i in 0..std.json.Value.len(scope_list) {
+        let .Some(ss_view) = std.json.Value.at_view(scope_list, i) else { continue }
+        let ss: std.json.Value = ss_view.to_owned()
+        let .Some(spans_view) = ss.get_view("spans") else { continue }
+        let spans_list: std.json.Value = spans_view.to_owned()
+        if !spans_list.is_array() {
+            continue
+        }
+        for j in 0..std.json.Value.len(spans_list) {
+            let .Some(sp_view) = std.json.Value.at_view(spans_list, j) else { continue }
+            out.push(parse_json_span(sp_view.to_owned(), service_name, pricing)?)
+        }
+    }
+}
+
+/// Parse an OTLP/HTTP JSON `ExportTraceServiceRequest`.
+pub fn parse_otlp_json(bytes: [u8], pricing: Pricing) -> Vec<Span> fails { BadInput } {
+    let root: std.json.Value = try {
+        std.json.Value.parse_bytes(bytes)?
+    } catch {
+        std.json.Bad { .. } => fail BadInput { message: "malformed JSON body" },
+    }
+    let out: Vec<Span> = Vec.new()
+    if root.get_view("resourceSpans") is .Some(rs_view) {
+        let rs_list: std.json.Value = rs_view.to_owned()
+        if !rs_list.is_array() {
+            fail BadInput { message: "resourceSpans must be an array" }
+        }
+        for i in 0..std.json.Value.len(rs_list) {
+            let .Some(rs_view) = std.json.Value.at_view(rs_list, i) else { continue }
+            parse_json_resource_span(rs_view.to_owned(), pricing, mut out)?
+        }
+    }
+    out
+}
+
+// ---------- OTLP/protobuf ----------
+
+priv fn proto_any_value(r: proto.Reader, data: [u8], f: proto.Field) -> std.json.Value fails { proto.Error } {
+    let sub: proto.Reader = r.child(data, f)?
+    let value: std.json.Value = .Null
+    while sub.next(data)? is .Some(cf) {
+        match cf.number() {
+            1 => {
+                value = .Str { value: sub.string(data, cf)? }
+            },
+            2 => {
+                value = .Bool { value: sub.bool(data, cf)? }
+            },
+            3 => {
+                let n: i64 = sub.int64(data, cf)?
+                value = std.json.Value.from_i64(n)
+            },
+            4 => {
+                let d: f64 = sub.double(data, cf)?
+                value = std.json.Value.from_f64(d)
+            },
+            5 => {
+                let arr: proto.Reader = sub.child(data, cf)?
+                let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+                while arr.next(data)? is .Some(af) {
+                    if af.number() == 1 {
+                        items.push(proto_any_value(arr, data, af)?)
+                    }
+                }
+                value = .List { items }
+            },
+            6 => {
+                let kv: proto.Reader = sub.child(data, cf)?
+                let keys: buf<str> = std.buf.new<str>()
+                let vals: buf<std.json.Value> = std.buf.new<std.json.Value>()
+                while kv.next(data)? is .Some(kf) {
+                    if kf.number() == 1 {
+                        let (k, v): (str, std.json.Value) = proto_kv(kv, data, kf)?
+                        keys.push(k)
+                        vals.push(v)
+                    }
+                }
+                value = .Object { keys, values: vals }
+            },
+            7 => {
+                let raw: [u8] = sub.bytes_view(data, cf)?
+                // Store raw bytes as base64 text (OTLP/JSON bytesValue style).
+                let b64: str = std.enc.base64_str(raw, .Standard)
+                value = .Str { value: b64 }
+            },
+            _ => {},
+        }
+    }
+    value
+}
+
+priv fn proto_kv(r: proto.Reader, data: [u8], f: proto.Field) -> (str, std.json.Value) fails { proto.Error } {
+    let sub: proto.Reader = r.child(data, f)?
+    let key: str = ""
+    let value: std.json.Value = .Null
+    while sub.next(data)? is .Some(cf) {
+        match cf.number() {
+            1 => { key = sub.string(data, cf)? },
+            2 => { value = proto_any_value(sub, data, cf)? },
+            _ => {},
+        }
+    }
+    let pair: (str, std.json.Value) = (key, value)
+    pair
+}
+
+priv fn proto_attrs(r: proto.Reader, data: [u8], f: proto.Field, mut attrs: Map<str, str>) fails { proto.Error } {
+    let (k, v): (str, std.json.Value) = proto_kv(r, data, f)?
+    if k.len() > 0 {
+        attrs.insert(k, value_to_attr_str(v))
+    }
+}
+
+priv fn proto_status(r: proto.Reader, data: [u8], f: proto.Field, mut code: u64, mut message: str) fails { proto.Error } {
+    let sub: proto.Reader = r.child(data, f)?
+    while sub.next(data)? is .Some(cf) {
+        match cf.number() {
+            2 => { message = sub.string(data, cf)? },
+            3 => { code = sub.uint64(data, cf)? },
+            _ => {},
+        }
+    }
+}
+
+priv fn proto_span(r: proto.Reader, data: [u8], f: proto.Field, service_name: str, pricing: Pricing, mut out: Vec<Span>) fails { proto.Error } {
+    let sub: proto.Reader = r.child(data, f)?
+    let trace_id: str = ""
+    let span_id: str = ""
+    let parent_id: str = ""
+    let name: str = ""
+    let kind_code: u64 = 0
+    let start_ns: u64 = 0
+    let end_ns: u64 = 0
+    let status_code: u64 = 0
+    let status_message: str = ""
+    let attrs: Map<str, str> = Map.new()
+    while sub.next(data)? is .Some(cf) {
+        match cf.number() {
+            1 => { trace_id = std.enc.hex_str(sub.bytes_view(data, cf)?) },
+            2 => { span_id = std.enc.hex_str(sub.bytes_view(data, cf)?) },
+            4 => { parent_id = std.enc.hex_str(sub.bytes_view(data, cf)?) },
+            5 => { name = sub.string(data, cf)? },
+            6 => { kind_code = sub.uint64(data, cf)? },
+            7 => { start_ns = sub.fixed64(data, cf)? },
+            8 => { end_ns = sub.fixed64(data, cf)? },
+            9 => { proto_attrs(sub, data, cf, mut attrs)? },
+            15 => { proto_status(sub, data, cf, mut status_code, mut status_message)? },
+            _ => {},
+        }
+    }
+    if trace_id.len() == 0 || span_id.len() == 0 {
+        return
+    }
+    let attrs_owned: Map<str, str> = std.mem.replace<Map<str, str>>(mut attrs, Map.new())
+    out.push(make_span(trace_id, span_id, parent_id, name, kind_code, start_ns, end_ns, attrs_owned, service_name, status_code, status_message, pricing))
+}
+
+priv fn proto_resource_span(r: proto.Reader, data: [u8], f: proto.Field, pricing: Pricing, mut out: Vec<Span>) fails { proto.Error } {
+    let sub: proto.Reader = r.child(data, f)?
+    let service_name: str = "unknown_service"
+    while sub.next(data)? is .Some(cf) {
+        match cf.number() {
+            1 => {
+                let res: proto.Reader = sub.child(data, cf)?
+                while res.next(data)? is .Some(rf) {
+                    if rf.number() == 1 {
+                        let (k, v): (str, std.json.Value) = proto_kv(res, data, rf)?
+                        if k == "service.name" {
+                            let s: str = value_to_attr_str(v)
+                            if s.len() > 0 {
+                                service_name = s
+                            }
+                        }
+                    }
+                }
+            },
+            2 => {
+                let scope: proto.Reader = sub.child(data, cf)?
+                while scope.next(data)? is .Some(sf) {
+                    if sf.number() == 2 {
+                        proto_span(scope, data, sf, service_name, pricing, mut out)?
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+/// Parse an OTLP/HTTP protobuf `ExportTraceServiceRequest`.
+pub fn parse_otlp_proto(bytes: [u8], pricing: Pricing) -> Vec<Span> fails { BadInput } {
+    let out: Vec<Span> = Vec.new()
+    try {
+        let opts: proto.Options = proto.Options { max_message_bytes: 33_554_432u64 }
+        let r: proto.Reader = proto.Reader.new(bytes, opts)?
+        while r.next(bytes)? is .Some(f) {
+            if f.number() == 1 {
+                proto_resource_span(r, bytes, f, pricing, mut out)?
+            }
+        }
+    } catch {
+        proto.Error { .. } => fail BadInput { message: "malformed protobuf body" },
+    }
+    out
+}
