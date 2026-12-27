@@ -4,7 +4,7 @@ Blood package implementing the BloodTrace MVP: OTLP/HTTP ingest (protobuf + JSON
 
 ## Build and run
 
-Requires Blood 0.0.19, Clang 16+, and `BLOOD_CPU=generic` on non-x86-64-v3 hosts.
+Requires Blood 0.0.25, Clang 16+, and `BLOOD_CPU=generic` on non-x86-64-v3 hosts.
 
 ```sh
 cd server

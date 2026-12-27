@@ -73,7 +73,7 @@ test "parse_otlp_json parses resource spans and aliases" {
 }
 
 test "sqlite store aggregates traces and stats with cached cost" {
-    provide { sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         init_schema()?
         let p: Pricing = Pricing.load(.None)?
         let body = "{\"resourceSpans\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"agent\"}}]},\"scopeSpans\":[{\"spans\":[{\"traceId\":\"0123456789abcdef0123456789abcdef\",\"spanId\":\"0000000000000001\",\"name\":\"agent.run\",\"kind\":1,\"startTimeUnixNano\":\"1000000000\",\"endTimeUnixNano\":\"3000000000\",\"attributes\":[{\"key\":\"session.id\",\"value\":{\"stringValue\":\"sess\"}}],\"status\":{\"code\":1}},{\"traceId\":\"0123456789abcdef0123456789abcdef\",\"spanId\":\"0000000000000002\",\"parentSpanId\":\"0000000000000001\",\"name\":\"llm.chat\",\"kind\":3,\"startTimeUnixNano\":\"1200000000\",\"endTimeUnixNano\":\"2500000000\",\"attributes\":[{\"key\":\"llm.model_name\",\"value\":{\"stringValue\":\"gpt-4o-mini\"}},{\"key\":\"llm.token_count.prompt\",\"value\":{\"intValue\":\"1000\"}},{\"key\":\"llm.token_count.completion\",\"value\":{\"intValue\":\"500\"}},{\"key\":\"llm.token_count.prompt_details.cache_read\",\"value\":{\"intValue\":\"400\"}}],\"status\":{\"code\":1}}]}]}]}"
