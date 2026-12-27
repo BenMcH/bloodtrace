@@ -1,6 +1,6 @@
 Package {
     name: "bloodtrace"
-    version: "0.0.1"
+    version: "0.1.0"
     entry: "bloodtrace.main"
     ffi: Ffi {}
     deps: [

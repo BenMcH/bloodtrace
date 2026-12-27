@@ -24,7 +24,7 @@ priv fn server_failed() -> u8 needs { std.sys.Stdio } {
 }
 
 priv fn usage_text() -> str {
-    "bloodtrace 0.0.1\n\nusage: bloodtrace [options]\n\n  --port N       listen port (default 6006)\n  --host ADDR    listen address (default 127.0.0.1)\n  --db PATH      SQLite database path (default bloodtrace.db)\n  --ui-dir DIR   static UI directory (default ui)\n  --pricing PATH optional model pricing JSON\n  --version      print version\n  --help         show this help\n"
+    "bloodtrace 0.1.0\n\nusage: bloodtrace [options]\n\n  --port N       listen port (default 6006)\n  --host ADDR    listen address (default 127.0.0.1)\n  --db PATH      SQLite database path (default bloodtrace.db)\n  --ui-dir DIR   static UI directory (default ui)\n  --pricing PATH optional model pricing JSON\n  --version      print version\n  --help         show this help\n"
 }
 
 priv fn serve(listener: std.os.Fd) -> () needs { http.ConnHandler, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
@@ -56,7 +56,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net,
             let _ = write_stdout(usage_text())
             return 0
         } else if a == "--version" || a == "-V" {
-            let _ = write_stdout("bloodtrace 0.0.1\n")
+            let _ = write_stdout("bloodtrace 0.1.0\n")
             return 0
         } else if a == "--port" && i + 1 < args.len() {
             i += 1

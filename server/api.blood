@@ -1,7 +1,7 @@
 namespace bloodtrace
 
 priv const CORS: str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Content-Encoding\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-priv const VERSION: str = "0.0.1"
+priv const VERSION: str = "0.1.0"
 
 priv fn respond_json(mut tx: std.bytes.Bytes, status: u16, body: str, date: [u8], close: bool, mode: http.BodyMode) {
     let resp: http.Response = http.Response {

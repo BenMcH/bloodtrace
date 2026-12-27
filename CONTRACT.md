@@ -153,7 +153,7 @@ All responses `application/json`. Errors: `{"error":"message"}` with 4xx/5xx.
 
 ### `GET /api/health`
 ```json
-{"ok": true, "service": "bloodtrace", "version": "0.0.1", "trace_count": 0, "span_count": 0}
+{"ok": true, "service": "bloodtrace", "version": "0.1.0", "trace_count": 0, "span_count": 0}
 ```
 
 ### `GET /api/stats`
