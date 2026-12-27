@@ -19,8 +19,9 @@ MVP focus:
 
 ```sh
 cd server
-BLOOD_CPU=generic blood test
-BLOOD_CPU=generic blood build --release -o bloodtrace
+blood pkg fetch
+BLOOD_CPU=generic blood test --frozen
+BLOOD_CPU=generic blood build --frozen --release -o bloodtrace
 cd ..
 ./server/bloodtrace --port 6006 --db bloodtrace.db --ui-dir ui
 ```

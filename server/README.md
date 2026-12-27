@@ -8,10 +8,11 @@ Requires Blood 0.0.25, Clang 16+, and `BLOOD_CPU=generic` on non-x86-64-v3 hosts
 
 ```sh
 cd server
-BLOOD_CPU=generic blood test
-BLOOD_CPU=generic blood check
-BLOOD_CPU=generic blood lint
-BLOOD_CPU=generic blood build --release -o bloodtrace
+blood pkg fetch
+BLOOD_CPU=generic blood test --frozen
+BLOOD_CPU=generic blood check --frozen
+BLOOD_CPU=generic blood lint --frozen
+BLOOD_CPU=generic blood build --frozen --release -o bloodtrace
 cd ..
 ./server/bloodtrace --port 6006 --db bloodtrace.db --ui-dir ui
 ```
@@ -91,6 +92,7 @@ Pricing overrides use:
 
 ```sh
 cd server
+blood pkg fetch
 ./smoke/run_smoke.sh
 ```
 

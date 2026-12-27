@@ -205,8 +205,11 @@ Response:
 }
 ```
 
+### `POST /v1/logs`
+Accepts OTLP/HTTP JSON and protobuf log batches. Logs are stored even when they arrive before their spans. Trace detail includes matching logs ordered by timestamp, then insertion order. Logs without a trace ID remain in SQLite and do not appear in trace detail.
+
 ### `GET /api/traces/{trace_id}`
-Returns `{"trace": <summary>, "spans": [ ... ]}` or 404 `{"error":"trace not found"}`. Each span:
+Returns `{"trace": <summary>, "spans": [ ... ], "logs": [ ... ]}` or 404 `{"error":"trace not found"}`. Each span:
 ```json
 {
   "trace_id": "...",

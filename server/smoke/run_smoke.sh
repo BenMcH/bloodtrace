@@ -15,7 +15,8 @@ if ! "$PY" -c 'import opentelemetry, openinference' >/dev/null 2>&1; then
   PY="$VENV/bin/python"
 fi
 rm -f "$DB" "$DB-wal" "$DB-shm"
-BLOOD_CPU=generic blood build --release -o bloodtrace >/dev/null
+blood pkg fetch
+BLOOD_CPU=generic blood build --frozen --release -o bloodtrace >/dev/null
 ./bloodtrace --port "$PORT" --db "$DB" --ui-dir ../ui >/tmp/bloodtrace-smoke.log 2>&1 &
 PID=$!
 trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -f "$DB" "$DB-wal" "$DB-shm"' EXIT
