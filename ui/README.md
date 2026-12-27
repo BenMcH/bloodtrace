@@ -36,6 +36,7 @@ By default the server looks for `ui` in the current directory, so `--ui-dir ui` 
   - Proportional timeline bars relative to the trace's start/end time, including error highlighting in red.
   - Clicking a span selects it and shows: status/status message, timing (start, end, duration), service, OTel kind, OpenInference `span_kind`, model/provider, prompt/completion/total tokens, **cost**, span/parent/session IDs, readable `input.value` / `output.value` blocks (pretty-printed JSON when possible), and a full escaped attribute table.
   - The root span is selected automatically when a trace loads.
+  - Correlated OTLP logs from `POST /v1/logs` appear in a time-ordered **Logs** panel (severity, body, attributes, and clickable span correlation) and in the selected span inspector when they match its `span_id`.
 - **Resilience & safety**:
   - Missing or null fields are rendered as `—` / `$0.00` without breaking rendering.
   - Request sequencing ignores stale responses when switching traces or typing searches quickly.
@@ -48,4 +49,4 @@ The UI follows the shapes in the repository's `CONTRACT.md`:
 
 - `GET /api/stats` → `{ trace_count, span_count, error_trace_count, error_span_count, prompt_tokens, completion_tokens, total_tokens, total_cost_usd, models[] }`
 - `GET /api/traces?limit=100&search=...` → `{ traces[], total, limit, offset }`
-- `GET /api/traces/{trace_id}` → `{ trace, spans[] }` (404 with `{ "error": "..." }` is shown as an error state with retry)
+- `GET /api/traces/{trace_id}` → `{ trace, spans[], logs[] }` (404 with `{ "error": "..." }` is shown as an error state with retry)

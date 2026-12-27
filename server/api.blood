@@ -166,6 +166,25 @@ priv fn write_span_fields(mut w: std.json.Writer, s: view SpanRow) {
     if s.session_id.len() > 0 { w.field_str("session_id", s.session_id) } else { w.field_null("session_id") }
 }
 
+priv fn write_log_fields(mut w: std.json.Writer, l: view LogRow) {
+    w.field_u64("id", l.id.to_u64())
+    w.field_str("trace_id", l.trace_id)
+    if l.span_id.len() > 0 {
+        w.field_str("span_id", l.span_id)
+    } else {
+        w.field_null("span_id")
+    }
+    w.field_str("service_name", l.service_name)
+    w.field_u64("severity_number", l.severity_number.to_u64())
+    w.field_str("severity_text", l.severity_text)
+    w.field_str("body", l.body)
+    let attrs_val: std.json.Value = std.json.Value.parse(l.attributes) ?? (std.json.Value.parse("{}") ?? .Null)
+    w.field("attributes", attrs_val)
+    w.field_str("time_unix_nano", l.time_unix_nano)
+    w.field_str("time_iso", std.time.format_rfc3339(std.time.Timestamp { ns: l.time_ns }))
+    w.field_str("observed_time_unix_nano", l.observed_time_unix_nano)
+}
+
 priv fn handle_health(date: [u8], close: bool, mut tx: std.bytes.Bytes, mode: http.BodyMode) needs { sql.Db } {
     let tc: u64 = try { trace_count()? } catch { err => { respond_error(mut tx, 500, "storage error: ${std.text.show(err)}", date, close, mode); return } }
     let sc: u64 = try { span_count()? } catch { err => { respond_error(mut tx, 500, "storage error: ${std.text.show(err)}", date, close, mode); return } }
@@ -251,6 +270,7 @@ priv fn handle_trace_detail(trace_id: str, date: [u8], close: bool, mut tx: std.
     let found: Option<TraceRow> = try { get_trace(trace_id)? } catch { err => { respond_error(mut tx, 500, "storage error: ${std.text.show(err)}", date, close, mode); return } }
     let .Some(t) = found else { respond_error(mut tx, 404, "trace not found", date, close, mode); return }
     let spans: Vec<SpanRow> = try { get_spans(trace_id)? } catch { err => { respond_error(mut tx, 500, "storage error: ${std.text.show(err)}", date, close, mode); return } }
+    let logs: Vec<LogRow> = try { get_trace_logs(trace_id)? } catch { err => { respond_error(mut tx, 500, "storage error: ${std.text.show(err)}", date, close, mode); return } }
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
     w.key("trace")
@@ -263,6 +283,15 @@ priv fn handle_trace_detail(trace_id: str, date: [u8], close: bool, mut tx: std.
         let .Some(s) = spans.get_view(i) else { continue }
         w.begin_object()
         write_span_fields(mut w, s)
+        w.end_object()
+    }
+    w.end_array()
+    w.key("logs")
+    w.begin_array()
+    for i in 0..logs.len() {
+        let .Some(l) = logs.get_view(i) else { continue }
+        w.begin_object()
+        write_log_fields(mut w, l)
         w.end_object()
     }
     w.end_array()
@@ -334,6 +363,41 @@ priv fn handle_ingest(req: http.WireRequest, rx: [u8], date: [u8], close: bool, 
     respond_json(mut tx, 200, "{}", date, close, http.BodyMode.Full)
 }
 
+priv fn handle_logs_ingest(req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) needs { sql.Db } {
+    let off: u64 = req.body.off.to_u64()
+    let len: u64 = req.body.len.to_u64()
+    let body: [u8] = rx[off..off + len]
+    let ct: str = std.text.lower(header_value(rx, req.head, "content-type"))
+    let logs: Vec<LogEntry> = try {
+        if std.text.contains(ct, "json") {
+            parse_otlp_logs_json(body)?
+        } else if std.text.contains(ct, "protobuf") {
+            parse_otlp_logs_proto(body)?
+        } else {
+            let first: u8 = if body.len() > 0 { body[0] } else { 0 }
+            if first == '{' || first == ' ' || first == '\n' || first == '\r' || first == '\t' {
+                parse_otlp_logs_json(body)?
+            } else {
+                parse_otlp_logs_proto(body)?
+            }
+        }
+    } catch {
+        BadInput { .. } => {
+            respond_error(mut tx, 400, "malformed OTLP body", date, close, http.BodyMode.Full)
+            return
+        },
+    }
+    try {
+        insert_logs(logs)?
+    } catch {
+        err => {
+            respond_error(mut tx, 500, "storage error: ${std.text.show(err)}", date, close, http.BodyMode.Full)
+            return
+        },
+    }
+    respond_json(mut tx, 200, "{}", date, close, http.BodyMode.Full)
+}
+
 priv layer Api(ui_dir: str, pricing: Pricing): http.ConnHandler needs { sql.Db, std.sys.Fs } {
     fn check_head(_head: http.RequestHead, _rx: [u8], _date: [u8], mut _tx: std.bytes.Bytes) -> bool { true }
 
@@ -350,6 +414,11 @@ priv layer Api(ui_dir: str, pricing: Pricing): http.ConnHandler needs { sql.Db, 
                 body: http.Body.Empty,
             }
             http.write_response(mut tx, resp, date, close, mode)
+            return
+        }
+
+        if method is .Post && (path == "/v1/logs" || path == "/v1/logs/" || path == "/api/otlp/v1/logs") {
+            handle_logs_ingest(req, rx, date, close, mut tx)
             return
         }
 

@@ -31,6 +31,10 @@ export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 
 The server accepts both `application/x-protobuf` (the usual OpenInference/OTel default) and `application/json` at `POST /v1/traces` (also `/v1/traces/` and `/api/otlp/v1/traces`). gRPC and gzip bodies are not implemented yet.
 
+### Correlated application logs
+
+Blood 0.0.25's `std.log` spans and `log.otlp` exporter emit OTLP log records carrying W3C `trace_id` / `span_id`. BloodTrace accepts those records at `POST /v1/logs` (also `/v1/logs/` and `/api/otlp/v1/logs`) in OTLP/HTTP protobuf or JSON. Logs with a matching `trace_id` are stored and returned in `GET /api/traces/{trace_id}` as a time-ordered `logs` array, and the UI shows them on the trace timeline and per-span inspector. Records without trace context are accepted but are not attached to a trace.
+
 Extracted OpenInference attributes:
 - `openinference.span.kind`, `llm.model_name`, `llm.provider`, `session.id`
 - `llm.token_count.prompt`, `llm.token_count.completion`, `llm.token_count.total`
@@ -90,11 +94,11 @@ cd server
 ./smoke/run_smoke.sh
 ```
 
-The script builds the release binary, starts it on port `18080`, sends a real OpenInference/OTLP HTTP protobuf trace using `opentelemetry-sdk` + `opentelemetry-exporter-otlp-proto-http` + `openinference-semantic-conventions` (creating a temporary venv under `/tmp` if needed), verifies spans/tokens/cached tokens/cost/session in `/api/traces/{id}`, and stops the server.
+The script builds the release binary, starts it on port `18080`, sends a real OpenInference/OTLP HTTP protobuf trace using `opentelemetry-sdk` + `opentelemetry-exporter-otlp-proto-http` + `openinference-semantic-conventions` (creating a temporary venv under `/tmp` if needed), posts a correlated OTLP log to `/v1/logs`, verifies spans/tokens/cached tokens/cost/session and the correlated log in `/api/traces/{id}`, and stops the server.
 
 ## API
 
-Implemented per `../CONTRACT.md`: `GET /api/health`, `GET /api/stats`, `GET /api/traces`, `GET /api/traces/{trace_id}`, `POST /v1/traces`, plus static UI serving from `--ui-dir`.
+Implemented per `../CONTRACT.md`: `GET /api/health`, `GET /api/stats`, `GET /api/traces`, `GET /api/traces/{trace_id}` (including correlated `logs`), `POST /v1/traces`, `POST /v1/logs`, plus static UI serving from `--ui-dir`.
 
 MVP notes:
 - Spans and traces first; sessions are stored/displayed as `session_id` when present, annotations are not implemented yet.

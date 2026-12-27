@@ -103,6 +103,101 @@ test "sqlite store aggregates traces and stats with cached cost" {
     }
 }
 
+test "parse_otlp_logs_json extracts severity, body, attributes, and trace context" {
+    let body = "{\"resourceLogs\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"agent\"}}]},\"scopeLogs\":[{\"logRecords\":[{\"timeUnixNano\":\"1766000000000000000\",\"observedTimeUnixNano\":\"1766000000000000005\",\"severityNumber\":\"9\",\"severityText\":\"INFO\",\"body\":{\"stringValue\":\"hello log\"},\"traceId\":\"0123456789ABCDEF0123456789abcdef\",\"spanId\":\"0123456789ABCDEF\",\"attributes\":[{\"key\":\"llm.model_name\",\"value\":{\"stringValue\":\"gpt-4o-mini\"}},{\"key\":\"attempt\",\"value\":{\"intValue\":\"2\"}}]},{\"timeUnixNano\":\"1766000000000001000\",\"severityNumber\":13,\"body\":{\"stringValue\":\"warn log\"}}]}]}]}"
+    let bytes: [u8] = body
+    let logs: Vec<LogEntry> = parse_otlp_logs_json(bytes)?
+    assert logs.len() == 2
+    let .Some(first) = logs.get_view(0) else { assert false; return }
+    assert first.trace_id == "0123456789abcdef0123456789abcdef"
+    assert first.span_id == "0123456789abcdef"
+    assert first.service_name == "agent"
+    assert first.severity_number == 9
+    assert first.severity_text == "INFO"
+    assert first.body == "hello log"
+    assert first.time_unix_nano == "1766000000000000000"
+    assert first.observed_time_unix_nano == "1766000000000000005"
+    assert std.text.contains(first.attributes, "\"llm.model_name\":\"gpt-4o-mini\"")
+    assert std.text.contains(first.attributes, "\"attempt\":\"2\"")
+    let .Some(second) = logs.get_view(1) else { assert false; return }
+    assert second.trace_id == "" && second.span_id == ""
+    assert second.severity_number == 13 && second.severity_text == "WARN"
+    assert second.body == "warn log"
+    assert second.service_name == "agent"
+}
+
+test "parse_otlp_logs_proto reads resource, body, attributes, and IDs" {
+    let w: proto.Writer = proto.Writer.new()
+    let batch: u64 = w.begin_message(1)
+    let resource: u64 = w.begin_message(1)
+    let res_attr: u64 = w.begin_message(1)
+    w.string(1, "service.name")
+    let res_val: u64 = w.begin_message(2)
+    w.present_string(1, "proto-agent")
+    w.end_message(2, res_val)
+    w.end_message(1, res_attr)
+    w.end_message(1, resource)
+    let scope_logs: u64 = w.begin_message(2)
+    let scope: u64 = w.begin_message(1)
+    w.string(1, "scope")
+    w.end_message(1, scope)
+    let record: u64 = w.begin_message(2)
+    w.fixed64(1, 1766000000000000000u64)
+    w.enum_i32(2, 9i32)
+    w.string(3, "INFO")
+    let body_val: u64 = w.begin_message(5)
+    w.present_string(1, "proto log")
+    w.end_message(5, body_val)
+    let log_attr: u64 = w.begin_message(6)
+    w.string(1, "attempt")
+    let log_attr_val: u64 = w.begin_message(2)
+    w.present_int64(3, 3i64)
+    w.end_message(2, log_attr_val)
+    w.end_message(6, log_attr)
+    w.fixed32(8, 1u32)
+    let trace_bytes: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
+    w.bytes(9, trace_bytes[0u64..16u64])
+    let span_bytes: [u8; 8] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+    w.bytes(10, span_bytes[0u64..8u64])
+    w.fixed64(11, 1766000000000000001u64)
+    w.end_message(2, record)
+    w.end_message(2, scope_logs)
+    w.end_message(1, batch)
+    let bytes: Vec<u8> = w.finish()
+    let logs: Vec<LogEntry> = parse_otlp_logs_proto(bytes)?
+    assert logs.len() == 1
+    let .Some(log) = logs.get_view(0) else { assert false; return }
+    assert log.trace_id == "0102030405060708090a0b0c0d0e0f10"
+    assert log.span_id == "0102030405060708"
+    assert log.service_name == "proto-agent"
+    assert log.severity_number == 9 && log.severity_text == "INFO"
+    assert log.body == "proto log"
+    assert std.text.contains(log.attributes, "\"attempt\":\"3\"")
+    assert log.time_unix_nano == "1766000000000000000"
+    assert log.observed_time_unix_nano == "1766000000000000001"
+}
+
+test "sqlite store persists correlated logs ordered by time" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        init_schema()?
+        let body = "{\"resourceLogs\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"agent\"}}]},\"scopeLogs\":[{\"logRecords\":[{\"timeUnixNano\":\"200\",\"severityNumber\":9,\"severityText\":\"INFO\",\"body\":{\"stringValue\":\"second\"},\"traceId\":\"0123456789abcdef0123456789abcdef\",\"spanId\":\"0123456789abcdef\"},{\"timeUnixNano\":\"100\",\"severityNumber\":13,\"severityText\":\"WARN\",\"body\":{\"stringValue\":\"first\"},\"traceId\":\"0123456789abcdef0123456789abcdef\",\"spanId\":\"\"},{\"timeUnixNano\":\"50\",\"severityNumber\":9,\"severityText\":\"INFO\",\"body\":{\"stringValue\":\"other trace\"},\"traceId\":\"ffffffffffffffffffffffffffffffff\"}]}]}]}"
+        let bytes: [u8] = body
+        let logs: Vec<LogEntry> = parse_otlp_logs_json(bytes)?
+        insert_logs(logs)?
+        let rows: Vec<LogRow> = get_trace_logs("0123456789abcdef0123456789abcdef")?
+        assert rows.len() == 2
+        let .Some(first) = rows.get_view(0) else { assert false; return }
+        assert first.body == "first" && first.time_ns == 100 && first.severity_text == "WARN"
+        let .Some(second) = rows.get_view(1) else { assert false; return }
+        assert second.body == "second" && second.time_ns == 200 && second.span_id == "0123456789abcdef"
+        assert first.service_name == "agent"
+        let other: Vec<LogRow> = get_trace_logs("ffffffffffffffffffffffffffffffff")?
+        assert other.len() == 1
+        let .Some(o) = other.get_view(0) else { assert false; return }
+        assert o.body == "other trace"
+    }
+}
+
 test "query parsing decodes percent escapes and plus" {
     assert percent_decode("hello+world%21") == "hello world!"
     let q = "limit=10&search=foo%20bar&status=ok"

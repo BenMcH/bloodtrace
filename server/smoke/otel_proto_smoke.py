@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 import urllib.request
 
 from opentelemetry import trace
@@ -21,6 +22,7 @@ trace.set_tracer_provider(provider)
 tracer = trace.get_tracer("bloodtrace.smoke")
 
 with tracer.start_as_current_span("agent.run") as root:
+    root_span_id = format(root.get_span_context().span_id, "016x")
     root.set_attribute(SpanAttributes.OPENINFERENCE_SPAN_KIND, OpenInferenceSpanKindValues.CHAIN.value)
     root.set_attribute(SpanAttributes.SESSION_ID, "smoke-session-1")
     root.set_attribute(SpanAttributes.INPUT_VALUE, json.dumps({"question": "hello"}))
@@ -42,6 +44,38 @@ with tracer.start_as_current_span("agent.run") as root:
 provider.force_flush()
 provider.shutdown()
 
+log_payload = {
+    "resourceLogs": [
+        {
+            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "openinference-smoke"}}]},
+            "scopeLogs": [
+                {
+                    "scope": {"name": "bloodtrace.smoke"},
+                    "logRecords": [
+                        {
+                            "timeUnixNano": str(time.time_ns()),
+                            "severityNumber": 9,
+                            "severityText": "INFO",
+                            "body": {"stringValue": "smoke correlated log"},
+                            "traceId": trace_id,
+                            "spanId": root_span_id,
+                            "attributes": [{"key": "smoke.key", "value": {"stringValue": "ok"}}],
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+}
+log_req = urllib.request.Request(
+    f"{base}/v1/logs",
+    data=json.dumps(log_payload).encode("utf-8"),
+    headers={"Content-Type": "application/json"},
+    method="POST",
+)
+with urllib.request.urlopen(log_req, timeout=10) as resp:
+    assert json.load(resp) == {}, "expected empty JSON response from /v1/logs"
+
 with urllib.request.urlopen(f"{base}/api/traces/{trace_id}", timeout=10) as resp:
     detail = json.load(resp)
 
@@ -51,4 +85,11 @@ assert detail["trace"]["cached_input_tokens"] == 400, detail
 assert abs(detail["trace"]["cost_usd"] - 0.00042) < 1e-12, detail
 assert detail["trace"]["session_id"] == "smoke-session-1", detail
 assert any(s["span_kind"] == "LLM" and s["model"] == "gpt-4o-mini" for s in detail["spans"]), detail
-print(f"OK trace_id={trace_id} spans=3 tokens=1500 cached=400 cost=${detail['trace']['cost_usd']:.8f}")
+assert len(detail["logs"]) == 1, detail
+log = detail["logs"][0]
+assert log["trace_id"] == trace_id, detail
+assert log["span_id"] == root_span_id, detail
+assert log["severity_text"] == "INFO" and log["severity_number"] == 9, detail
+assert log["body"] == "smoke correlated log", detail
+assert log["attributes"]["smoke.key"] == "ok", detail
+print(f"OK trace_id={trace_id} spans=3 logs=1 tokens=1500 cached=400 cost=${detail['trace']['cost_usd']:.8f}")

@@ -1378,6 +1378,130 @@ input:focus-visible,
   font-family: var(--font-sans);
 }
 
+/* ---------- Correlated logs ---------- */
+
+.logs-panel {
+  margin-top: 16px;
+  padding: 11px 12px 12px;
+  background: rgba(10, 14, 20, 0.32);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.log-row {
+  display: grid;
+  grid-template-columns: 92px 58px minmax(0, 1fr) minmax(0, 150px);
+  gap: 9px;
+  align-items: baseline;
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+}
+
+button.log-row {
+  cursor: pointer;
+}
+
+button.log-row:hover {
+  background: rgba(26, 38, 52, 0.75);
+}
+
+.log-time {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.log-sev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(127, 142, 163, 0.22);
+  background: rgba(127, 142, 163, 0.12);
+  color: var(--text-dim);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+
+.log-sev.is-info {
+  color: #9ecbff;
+  background: rgba(56, 139, 253, 0.12);
+  border-color: rgba(56, 139, 253, 0.25);
+}
+
+.log-sev.is-debug,
+.log-sev.is-trace {
+  color: var(--muted);
+}
+
+.log-sev.is-warn {
+  color: #e3b341;
+  background: rgba(210, 153, 34, 0.13);
+  border-color: rgba(210, 153, 34, 0.3);
+}
+
+.log-sev.is-error {
+  color: #ffb1ac;
+  background: var(--error-soft);
+  border-color: rgba(248, 81, 73, 0.35);
+}
+
+.log-body {
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.log-attrs {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.log-span {
+  min-width: 0;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.log-list.compact .log-row {
+  grid-template-columns: 76px 52px minmax(0, 1fr);
+}
+
+.log-list.compact .log-span {
+  display: none;
+}
+
 /* ---------- Responsive ---------- */
 
 @media (max-width: 1240px) {

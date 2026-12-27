@@ -13,6 +13,19 @@ pub struct Config {
     pub ui_dir: str
 }
 
+/// One normalized OTLP log record correlated by `trace_id` / `span_id`.
+pub struct LogEntry {
+    pub trace_id: str
+    pub span_id: str
+    pub service_name: str
+    pub severity_number: u64
+    pub severity_text: str
+    pub body: str
+    pub attributes: str
+    pub time_unix_nano: str
+    pub observed_time_unix_nano: str
+}
+
 /// One normalized OTLP span stored in BloodTrace.
 pub struct Span {
     pub trace_id: str

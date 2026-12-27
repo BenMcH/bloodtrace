@@ -50,6 +50,21 @@ pub struct SpanRow {
 }
 
 @derive(sql.Row)
+pub struct LogRow {
+    pub id: i64,
+    pub trace_id: str,
+    pub span_id: str,
+    pub service_name: str,
+    pub severity_number: i64,
+    pub severity_text: str,
+    pub body: str,
+    pub attributes: str,
+    pub time_unix_nano: str,
+    pub observed_time_unix_nano: str,
+    pub time_ns: i64,
+}
+
+@derive(sql.Row)
 priv struct ModelStatRow {
     priv model: str
     priv span_count: i64
@@ -93,6 +108,12 @@ span_count INTEGER NOT NULL, error_count INTEGER NOT NULL,
 prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
 cached_input_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, models TEXT NOT NULL, session_id TEXT NOT NULL, status TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_traces_start ON traces(start_ns DESC);
+CREATE TABLE IF NOT EXISTS logs (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+trace_id TEXT NOT NULL, span_id TEXT NOT NULL, service_name TEXT NOT NULL,
+severity_number INTEGER NOT NULL, severity_text TEXT NOT NULL, body TEXT NOT NULL, attributes TEXT NOT NULL,
+time_unix_nano TEXT NOT NULL, observed_time_unix_nano TEXT NOT NULL, time_ns INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_logs_trace_time ON logs(trace_id, time_ns);
 """
 
 pub fn init_schema() needs { sql.Db } fails { sql.Error } {
@@ -152,6 +173,40 @@ pub fn insert_spans(spans: Vec<Span>) needs { sql.Db } fails { sql.Error } {
             }
         }
     })?
+}
+
+pub fn insert_logs(logs: Vec<LogEntry>) needs { sql.Db } fails { sql.Error } {
+    if logs.len() == 0 {
+        return
+    }
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } {
+            for i in 0..logs.len() {
+                let .Some(l) = logs.get_view(i) else { continue }
+                let time_ns: i64 = text_to_i64(l.time_unix_nano)
+                let params: [sql.Val] = [
+                    sql.text(l.trace_id.clone()),
+                    sql.text(l.span_id.clone()),
+                    sql.text(l.service_name.clone()),
+                    sql.int(l.severity_number.to_i64()),
+                    sql.text(l.severity_text.clone()),
+                    sql.text(l.body.clone()),
+                    sql.text(l.attributes.clone()),
+                    sql.text(l.time_unix_nano.clone()),
+                    sql.text(l.observed_time_unix_nano.clone()),
+                    sql.int(time_ns),
+                ]
+                sql.exec("INSERT INTO logs (trace_id, span_id, service_name, severity_number, severity_text, body, attributes, time_unix_nano, observed_time_unix_nano, time_ns) VALUES (?,?,?,?,?,?,?,?,?,?)", params)?
+            }
+        }
+    })?
+}
+
+pub fn get_trace_logs(trace_id: str) -> Vec<LogRow> needs { sql.Db } fails { sql.Error } {
+    sql.query_as<LogRow>(
+        "SELECT id, trace_id, span_id, service_name, severity_number, severity_text, body, attributes, time_unix_nano, observed_time_unix_nano, time_ns FROM logs WHERE trace_id = ? ORDER BY time_ns ASC, id ASC",
+        [sql.text(trace_id)],
+    )?
 }
 
 priv fn recompute_trace(trace_id: str) needs { sql.Db } fails { sql.Error } {

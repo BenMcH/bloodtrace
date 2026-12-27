@@ -244,6 +244,83 @@
     return '<span class="badge badge-ok">' + esc(label || 'ok') + '</span>';
   }
 
+  function logSeverityNumber(log) {
+    var n = finiteNumber(log && log.severity_number);
+    return n === null ? 0 : n;
+  }
+
+  function logSeverityClass(log) {
+    var n = logSeverityNumber(log);
+    if (n >= 17) return 'is-error';
+    if (n >= 13) return 'is-warn';
+    if (n >= 5 && n < 9) return 'is-debug';
+    if (n > 0 && n < 5) return 'is-trace';
+    return 'is-info';
+  }
+
+  function logSeverityLabel(log) {
+    var text = log && log.severity_text ? String(log.severity_text) : '';
+    if (text) return text.toUpperCase();
+    var n = logSeverityNumber(log);
+    if (n >= 21) return 'FATAL';
+    if (n >= 17) return 'ERROR';
+    if (n >= 13) return 'WARN';
+    if (n >= 9) return 'INFO';
+    if (n >= 5) return 'DEBUG';
+    if (n >= 1) return 'TRACE';
+    return 'LOG';
+  }
+
+  function formatLogTime(log) {
+    var d = nanosToDate(log && log.time_unix_nano);
+    if (!d) return '\u2014';
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()) + '.' + String(d.getMilliseconds()).padStart(3, '0');
+  }
+
+  function formatLogAttributes(attrs) {
+    if (!attrs || typeof attrs !== 'object' || Array.isArray(attrs)) return '';
+    var keys = Object.keys(attrs).sort();
+    if (!keys.length) return '';
+    return keys.map(function (key) {
+      var value = attrs[key];
+      var text = value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value);
+      return key + '=' + text;
+    }).join(' ');
+  }
+
+  function findSpanName(spans, spanId) {
+    if (!spanId) return '';
+    var list = Array.isArray(spans) ? spans : [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && String(list[i].span_id || '') === spanId) {
+        return String(list[i].name || '');
+      }
+    }
+    return '';
+  }
+
+  function renderLogRow(log, spans) {
+    log = log || {};
+    var spanId = log.span_id ? String(log.span_id) : '';
+    var spanName = findSpanName(spans, spanId);
+    var spanLabel = spanId ? (spanName || spanId) : 'trace';
+    var bodyText = prettyMaybeJson(log.body);
+    if (bodyText === '') bodyText = '(empty)';
+    var attrsText = formatLogAttributes(log.attributes);
+    var d = nanosToDate(log.time_unix_nano);
+    var content =
+      '<span class="log-time" title="' + esc(d ? formatDateTime(d) : '') + '">' + esc(formatLogTime(log)) + '</span>' +
+      '<span class="log-sev ' + logSeverityClass(log) + '">' + esc(logSeverityLabel(log)) + '</span>' +
+      '<span class="log-body">' + esc(bodyText) +
+        (attrsText ? '<span class="log-attrs">' + esc(attrsText) + '</span>' : '') +
+      '</span>' +
+      '<span class="log-span' + (spanId ? '' : ' muted') + '" title="' + esc(spanId || 'no span') + '">' + esc(spanLabel) + '</span>';
+    if (spanId) {
+      return '<button type="button" class="log-row" data-span-id="' + esc(spanId) + '">' + content + '</button>';
+    }
+    return '<div class="log-row">' + content + '</div>';
+  }
+
   function spanDurationMs(span) {
     var direct = finiteNumber(span && span.duration_ms);
     if (direct !== null && direct >= 0) return direct;
@@ -488,6 +565,7 @@
             '<p>Send OpenTelemetry / OpenInference traces via OTLP/HTTP to:</p>' +
             '<code class="endpoint">POST /v1/traces</code>' +
             '<p class="small">Accepts JSON or protobuf. Spans and computed cost will appear here.</p>' +
+            '<p class="small">Send correlated application logs to <code>POST /v1/logs</code>.</p>' +
           '</div>';
       }
       return;
@@ -658,6 +736,7 @@
     var detail = state.traceDetail;
     var trace = detail && detail.trace ? detail.trace : {};
     var spans = detail && Array.isArray(detail.spans) ? detail.spans : [];
+    var logs = detail && Array.isArray(detail.logs) ? detail.logs : [];
     var isError = traceIsError(trace);
     var startDate = traceStartDate(trace);
     var duration = traceDurationMs(trace);
@@ -715,6 +794,7 @@
           ? '<span><span class="meta-label">Session</span> <span class="meta-value">' + esc(trace.session_id) + '</span></span>'
           : '') +
         '<span><span class="meta-label">Models</span> ' + (models.length ? chipsHtml(models) : '<span class="meta-value">&mdash;</span>') + '</span>' +
+        '<span><span class="meta-label">Logs</span> <span class="meta-value">' + esc(formatInt(logs.length)) + '</span></span>' +
         '<span><span class="meta-label">Status</span> <span class="meta-value">' + esc(isError ? 'error' : 'ok') + '</span></span>' +
       '</div>';
 
@@ -774,15 +854,27 @@
             : '<div class="empty-state"><span>This trace has no spans.</span></div>') +
         '</section>' +
         '<section class="span-panel" aria-label="Span detail">' +
-          renderSpanInspector(spans) +
+          renderSpanInspector(spans, logs) +
         '</section>' +
       '</div>';
+
+    if (logs.length) {
+      html += '<section class="logs-panel" aria-label="Correlated logs">' +
+        '<div class="section-head">' +
+          '<h3>Logs</h3>' +
+          '<span class="muted small">' + esc(formatInt(logs.length)) + ' correlated log' + (logs.length === 1 ? '' : 's') + '</span>' +
+        '</div>' +
+        '<div class="log-list">' +
+          logs.map(function (log) { return renderLogRow(log, spans); }).join('') +
+        '</div>' +
+      '</section>';
+    }
 
     html += '</div>';
     return html;
   }
 
-  function renderSpanInspector(spans) {
+  function renderSpanInspector(spans, logs) {
     var list = Array.isArray(spans) ? spans : [];
     var span = null;
     for (var i = 0; i < list.length; i++) {
@@ -874,6 +966,18 @@
         ? '<pre class="pre-block">' + esc(outputText === '' ? '(empty)' : outputText) + '</pre>'
         : '<div class="muted small">No output.value attribute recorded.</div>') +
     '</div>';
+
+    var spanLogs = (Array.isArray(logs) ? logs : []).filter(function (log) {
+      return log && log.span_id && String(log.span_id) === String(span.span_id);
+    });
+    if (spanLogs.length) {
+      html += '<div class="inspector-section">' +
+        '<div class="io-head"><h4>Logs</h4><span class="muted small">' + esc(spanLogs.length) + '</span></div>' +
+        '<div class="log-list compact">' +
+          spanLogs.map(function (log) { return renderLogRow(log, spans); }).join('') +
+        '</div>' +
+      '</div>';
+    }
 
     var attrRows = attrKeys.map(function (key) {
       var value = attrs[key];
@@ -1002,7 +1106,8 @@
       if (seq !== state.detailSeq || state.selectedTraceId !== traceId) return;
       state.traceDetail = {
         trace: data && data.trace && typeof data.trace === 'object' ? data.trace : {},
-        spans: data && Array.isArray(data.spans) ? data.spans : []
+        spans: data && Array.isArray(data.spans) ? data.spans : [],
+        logs: data && Array.isArray(data.logs) ? data.logs : []
       };
       var spans = state.traceDetail.spans;
       var stillThere = state.selectedSpanId && spans.some(function (s) {
