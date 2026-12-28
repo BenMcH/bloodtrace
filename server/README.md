@@ -4,7 +4,7 @@ Blood package implementing the BloodTrace MVP: OTLP/HTTP ingest (protobuf + JSON
 
 ## Build and run
 
-Requires Blood 0.0.25, Clang 16+, and `BLOOD_CPU=generic` on non-x86-64-v3 hosts.
+Requires Blood 0.0.26, Clang 16+, and `BLOOD_CPU=generic` on non-x86-64-v3 hosts.
 
 ```sh
 cd server
@@ -34,7 +34,7 @@ The server accepts both `application/x-protobuf` (the usual OpenInference/OTel d
 
 ### Correlated application logs
 
-Blood 0.0.25's `std.log` spans and `log.otlp` exporter emit OTLP log records carrying W3C `trace_id` / `span_id`. BloodTrace accepts those records at `POST /v1/logs` (also `/v1/logs/` and `/api/otlp/v1/logs`) in OTLP/HTTP protobuf or JSON. Logs with a matching `trace_id` are stored and returned in `GET /api/traces/{trace_id}` as a time-ordered `logs` array, and the UI shows them on the trace timeline and per-span inspector. Records without trace context are accepted but are not attached to a trace.
+Blood 0.0.26's `std.log` spans and `otel.http` exporter emit OTLP log records carrying W3C `trace_id` / `span_id`. BloodTrace accepts those records at `POST /v1/logs` (also `/v1/logs/` and `/api/otlp/v1/logs`) in OTLP/HTTP protobuf or JSON. Logs with a matching `trace_id` are stored and returned in `GET /api/traces/{trace_id}` as a time-ordered `logs` array, and the UI shows them on the trace timeline and per-span inspector. Records without trace context are accepted but are not attached to a trace.
 
 Extracted OpenInference attributes:
 - `openinference.span.kind`, `llm.model_name`, `llm.provider`, `session.id`
