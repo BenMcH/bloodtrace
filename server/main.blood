@@ -100,7 +100,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net,
     let listener: std.os.Fd = try { http.listen_on(ip.bits(), port)? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("could not listen"); return 1 } }
 
     let rc: u8 = try {
-        provide { sql.sqlite.Open(db_path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db_path, .{}) } {
             init_schema()?
             provide { Api(ui_dir, pricing) } {
                 serve(listener)?
