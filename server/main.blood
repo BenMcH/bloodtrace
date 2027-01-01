@@ -31,7 +31,7 @@ priv fn serve(listener: std.os.Fd) -> () needs { http.ConnHandler, std.sys.Net, 
     std.sys.Net.set_nonblocking(listener, true)?
     let lraw: i32 = listener.borrow().raw_fd()
     let reactor: http.Reactor = http.Reactor.open(http.Config { max_body: 33_554_432u64 }, lraw, 10000u64)?
-    let t: http.SocketTransport = http.SocketTransport { listener: lraw }
+    let t: http.SocketTransport = http.SocketTransport { listener: listener.borrow() }
     defer reactor.close_sockets(t)
     let date_cache: http.DateCache = http.DateCache.new()
     while true {
